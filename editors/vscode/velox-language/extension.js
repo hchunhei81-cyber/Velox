@@ -1,3 +1,4 @@
+// AI assistance disclosure: Parts of this file may have been generated or edited with AI assistance.
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");

@@ -1,5 +1,8 @@
 # Velox
 
+> [!WARNING]
+> **AI assistance disclosure:** Parts of this repository may have been generated or edited with AI assistance. Review code and documentation carefully and verify behavior before production use.
+
 > Simple syntax. Explicit types. Native-speed execution.
 
 Velox is an experimental general-purpose programming language focused on readable syntax, static type checking, and native execution. Its current compiler is written in Rust and translates Velox source into C, then invokes Clang to produce an executable.

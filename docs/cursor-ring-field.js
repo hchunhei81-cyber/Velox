@@ -1,3 +1,4 @@
+// AI assistance disclosure: Parts of this file may have been generated or edited with AI assistance.
 /* Cursor Ring Field — Velox theme, vanilla JS port (no React, no Tailwind) */
 (() => {
   "use strict";

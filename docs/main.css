@@ -17,6 +17,7 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 100px; }
 body { margin: 0; background: var(--bg); color: var(--white); font-family: var(--sans); line-height: 1.6; overflow-x: hidden; }
+.ai-disclaimer { position: relative; z-index: 100; width: 100%; box-sizing: border-box; padding: 7px 16px; background: #d8f7df; color: #092313; border-bottom: 1px solid #71e59a; font: 700 12px/1.4 var(--mono); text-align: center; }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; }
 .ambient { position: absolute; pointer-events: none; filter: blur(90px); opacity: .12; border-radius: 50%; }
