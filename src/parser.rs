@@ -7,6 +7,7 @@ pub struct Parser {
     last_span: Option<Span>,
     error_span: Option<Span>,
     condition_depth: usize,
+    enums: std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
 }
 
 impl Parser {
@@ -34,6 +35,7 @@ impl Parser {
             last_span: None,
             error_span: None,
             condition_depth: 0,
+            enums: std::collections::HashMap::new(),
         }
     }
 
@@ -110,6 +112,7 @@ impl Parser {
                 "bool" => Ok(Ty::Bool),
                 "str" => Ok(Ty::Str),
                 "void" => Ok(Ty::Void),
+                _ if self.enums.contains_key(&s) => Ok(Ty::I64),
                 _ => Ok(Ty::Struct(s)),
             },
             t => {
@@ -150,7 +153,36 @@ impl Parser {
                 _ => Vis::Private,
             };
 
-            if *self.peek() == Tok::Struct {
+            if *self.peek() == Tok::Enum {
+                self.bump();
+                let enum_name = self.ident()?;
+                if self.enums.contains_key(&enum_name) {
+                    return Err(format!("duplicate enum `{}`", enum_name));
+                }
+                self.eat(&Tok::LBrace)?;
+                let mut variants = std::collections::HashMap::new();
+                let mut tag = 0i64;
+                while *self.peek() != Tok::RBrace {
+                    let variant = self.ident()?;
+                    if variants.insert(variant.clone(), tag).is_some() {
+                        return Err(format!("duplicate variant `{}::{}`", enum_name, variant));
+                    }
+                    tag += 1;
+                    if *self.peek() == Tok::Comma {
+                        self.bump();
+                    } else if *self.peek() != Tok::RBrace {
+                        return Err("expected `,` or `}` in enum".into());
+                    }
+                }
+                self.eat(&Tok::RBrace)?;
+                if variants.is_empty() {
+                    return Err(format!(
+                        "enum `{}` must have at least one variant",
+                        enum_name
+                    ));
+                }
+                self.enums.insert(enum_name, variants);
+            } else if *self.peek() == Tok::Struct {
                 self.bump();
                 let name = self.ident()?;
                 self.eat(&Tok::LBrace)?;
@@ -390,8 +422,15 @@ impl Parser {
                         _ => Err("invalid increment/decrement target".into()),
                     }
                 } else {
-                    self.eat(&Tok::Semi)?;
-                    Ok(Stmt::Expr(e))
+                    if matches!(strip_located(&e), Expr::Match(_, _)) {
+                        if *self.peek() == Tok::Semi {
+                            self.bump();
+                        }
+                        Ok(Stmt::Expr(e))
+                    } else {
+                        self.eat(&Tok::Semi)?;
+                        Ok(Stmt::Expr(e))
+                    }
                 }
             }
         }
@@ -669,10 +708,24 @@ impl Parser {
                         let pattern = match self.bump() {
                             Tok::Int(n) => Some(n),
                             Tok::Ident(ref name) if name == "_" => None,
+                            Tok::Ident(enum_name) => {
+                                self.eat(&Tok::Colon)?;
+                                self.eat(&Tok::Colon)?;
+                                let variant = self.ident()?;
+                                let tag = self
+                                    .enums
+                                    .get(&enum_name)
+                                    .and_then(|variants| variants.get(&variant))
+                                    .copied()
+                                    .ok_or_else(|| {
+                                        format!("unknown enum variant `{}::{}`", enum_name, variant)
+                                    })?;
+                                Some(tag)
+                            }
                             other => {
                                 self.error_span = self.last_span;
                                 return Err(format!(
-                                    "expected integer pattern or `_` in match, got {:?}",
+                                    "expected integer, enum variant, or `_` in match, got {:?}",
                                     other
                                 ));
                             }
@@ -699,6 +752,19 @@ impl Parser {
                             end,
                         },
                     ));
+                }
+
+                if *self.peek() == Tok::Colon {
+                    self.bump();
+                    self.eat(&Tok::Colon)?;
+                    let variant = self.ident()?;
+                    let tag = self
+                        .enums
+                        .get(&name)
+                        .and_then(|variants| variants.get(&variant))
+                        .copied()
+                        .ok_or_else(|| format!("unknown enum variant `{}::{}`", name, variant))?;
+                    return Ok(located(Expr::Int(tag), token_span));
                 }
 
                 if name == "py" {

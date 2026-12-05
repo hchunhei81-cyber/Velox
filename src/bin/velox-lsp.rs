@@ -582,6 +582,7 @@ fn semantic_tokens(source: &str) -> Value {
         let token_type = match &token.kind {
             Tok::Fn
             | Tok::Struct
+            | Tok::Enum
             | Tok::Let
             | Tok::Mut
             | Tok::Return
