@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#080b09" />
+    <meta name="theme-color" content="#f5f1e8" />
     <meta
       name="description"
       content="Velox — simple like Python, safe like Rust, fast like C."
@@ -14,16 +14,12 @@
     />
     <title>Velox — A language built for clarity and speed</title>
     <link rel="stylesheet" href="main.css" />
-    <script src="cursor-ring-field.js" defer></script>
     <script src="main.js" defer></script>
   </head>
   <body>
     <div class="ai-disclaimer" role="note">
       AI assistance disclosure: Parts of this website may have been generated or edited with AI assistance.
     </div>
-    <div class="ambient ambient-one"></div>
-    <div class="ambient ambient-two"></div>
-
     <header class="site-header">
       <a class="brand" href="index.html" aria-label="Velox home">
         <span class="brand-mark">V</span
@@ -70,22 +66,8 @@
 
     <main>
       <!-- ==================== HERO ==================== -->
-      <section class="hero section-shell" id="home" style="position: relative">
-        <canvas
-          id="ring-field"
-          aria-hidden="true"
-          style="
-            position: absolute;
-            inset: 0;
-            width: 100%;
-            height: 100%;
-            pointer-events: none;
-            z-index: 0;
-            border-radius: 12px;
-          "
-        ></canvas>
-
-        <div class="hero-copy" style="position: relative; z-index: 1">
+      <section class="hero section-shell" id="home">
+        <div class="hero-copy">
           <div class="eyebrow">
             <span class="pulse"></span
             ><span data-i18n="eyebrow">A language in active development</span>
@@ -129,7 +111,6 @@
         <div
           class="hero-visual"
           aria-label="Velox code preview"
-          style="position: relative; z-index: 1"
         >
           <div class="code-window">
             <div class="window-top">
@@ -179,9 +160,7 @@
         </div>
 
         <div
-          class="hero-index"
-          style="position: relative; z-index: 1"
-        >
+          class="hero-index">
           <span>01</span><span class="index-line"></span><span>03</span>
         </div>
       </section>

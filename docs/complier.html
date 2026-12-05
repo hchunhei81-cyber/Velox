@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Velox Studio — Online IDE</title>
+<meta name="theme-color" content="#f5f1e8">
+<link rel="stylesheet" href="compiler.css">
+</head>
+<body>
+<div class="ai-disclaimer" role="note">AI assistance disclosure: Parts of this website may have been generated or edited with AI assistance.</div>
+<header class="top">
+  <div class="brand"><div class="logo">V</div> Velox<span class="brand-dot">.</span> Studio</div>
+  <span class="tag">ONLINE IDE</span>
+  <div class="topright"><span id="saveStatus" class="status ready">● LOCAL SAVED</span>
+  <span id="backendStatus" class="status">● BACKEND OFFLINE</span>
+  <button id="commandBtn" title="Command palette (⌘/Ctrl+K)">⌘K</button><button id="securityBtn">Security</button></div>
+</header>
+<main class="layout">
+  <aside class="sidebar">
+    <div class="sidehead"><span>EXPLORER</span><button id="newFileBtn" title="New file">＋</button></div>
+    <div class="project"><div class="projectname">▾ velox-project</div><div class="subtle">VELOX WORKSPACE · LOCAL</div></div>
+    <div id="fileTree" class="filetree">
+      <div class="treeitem active" data-file="main.vx"><span class="fileicon">◆</span>main.vx</div>
+      <div class="treeitem" data-file="README.md"><span class="fileicon">▤</span>README.md</div>
+    </div>
+    <div class="sidefoot">
+      <button id="addFile">＋ New file</button>
+      <button id="importBtn">↑ Import</button>
+      <button id="formatBtn">✦ Format</button>
+      <button id="downloadBtn">↓ Export project</button>
+      <button id="settingsBtn">⚙ Settings</button>
+      <input id="importInput" type="file" accept=".vx,.txt,.json" multiple hidden>
+    </div>
+  </aside>
+  <section class="center">
+    <div class="toolbar">
+      <span class="language-pill">VELOX · .vx</span>
+      <select id="optimization" aria-label="Optimization"><option value="-O0">Debug · -O0</option><option value="-O2">Optimize · -O2</option><option value="-O3">Aggressive · -O3</option></select>
+      <div class="spacer"></div>
+      <button class="toolbtn" id="formatTop">Format</button>
+      <button class="toolbtn" id="astBtn">AST</button>
+      <button class="toolbtn" id="cBtn">C Backend</button>
+      <button id="buildBtn">Build</button>
+      <button id="stopBtn" disabled>■ Stop</button>
+      <button class="primary" id="runBtn">▶ Run</button>
+    </div>
+    <div class="editorwrap"><div id="editor" class="editor"></div></div>
+    <div class="editorfoot"><span id="cursorPos">Ln 1, Col 1</span><span id="editorLang">Velox</span><span>UTF-8</span><span>Spaces: 4</span><span class="spacer"></span><span>Monaco Editor</span></div>
+  </section>
+  <aside class="right">
+    <div class="tabs"><div class="tab active" data-tab="io">I/O Console</div><div class="tab" data-tab="terminal">Terminal</div><div class="tab" data-tab="diagnostics">PROBLEMS</div><div class="tab" data-tab="compiler">COMPILER</div></div>
+    <div class="ioarea" id="ioPanel">
+      <section class="iosection stdin-section"><div class="iohead"><span>STDIN</span><span class="muted">Program input</span></div><textarea id="stdin" spellcheck="false" placeholder="Enter input for stdin here..."></textarea></section>
+      <section class="iosection"><div class="iohead"><span>STDOUT</span><button id="clearOut">Clear</button></div><div id="stdout" class="console out">Ready. Press Run to execute your program.</div></section>
+      <section class="iosection"><div class="iohead"><span>STDERR</span></div><div id="stderr" class="console err"></div></section>
+      <div class="bottom"><button class="primary" id="runBottom">▶ Run code</button><span class="hint">VELOX · 5s LIMIT · SANDBOX API</span></div>
+    </div>
+    <div id="terminalPanel" style="display:none">
+      <div class="iohead"><span>PTY TERMINAL</span><span class="muted">WebSocket required</span></div>
+      <div id="terminal" class="console">Interactive terminal is unavailable until the backend WebSocket service is configured.</div>
+      <div class="bottom"><input id="terminalInput" placeholder="Terminal input (backend required)"><button id="sendTerminal">Send</button></div>
+    </div>
+    <div id="diagnosticsPanel" style="display:none">
+      <div class="diagnostics-title">PROBLEMS</div>
+      <div id="diagnostics">No diagnostics yet.</div>
+      <p class="subtle">Compiler diagnostics are populated from the backend response and mapped to editor markers.</p>
+    </div>
+    <div id="compilerPanel" style="display:none">
+      <div class="iohead"><span id="compilerTitle">COMPILER INSPECTOR</span><span class="muted">BACKEND DATA</span></div>
+      <pre id="compilerData" class="empty">Select AST or C Backend to inspect compiler output.</pre>
+    </div>
+  </aside>
+</main>
+<div class="modalback" id="securityModal"><div class="modal"><h3>Execution security boundary</h3>
+<p>This page is an editor/client shell. <b>It does not execute untrusted code locally and cannot provide container isolation by itself.</b> Production execution must happen on a separately secured Linux worker.</p>
+<ul><li>One ephemeral container or microVM per run; non-root user, read-only root filesystem, isolated temporary workspace.</li><li>gVisor / Firecracker / Kata for stronger isolation; network disabled by default.</li><li>Seccomp + namespaces + cgroups: CPU, memory, PID and file-size limits.</li><li>Hard wall-clock timeout (3–5 seconds), kill the entire cgroup/container, then destroy it.</li><li>API gateway rate limits per IP/user; authenticate requests and cap source size/output bytes.</li><li>Never mount host Docker socket, secrets, or production filesystem into the worker.</li></ul>
+<p>Configure <code>POST /api/run</code>, <code>POST /api/format</code>, and optional <code>WS /ws/terminal</code>. A browser-only HTML file cannot safely implement Docker, seccomp, cgroups, PTY or server-side rate limiting.</p>
+<button id="closeSecurity" class="primary">Got it</button></div></div>
+<div class="modalback" id="settingsModal"><div class="modal">
+<h3>Velox Studio settings</h3>
+<p>Editor preferences and workspace configuration.</p>
+<label class="subtle">FONT SIZE <input class="font-size-input" id="fontSize" type="number" min="10" max="24" value="13"></label>
+<label class="setting-option"><input id="minimapToggle" type="checkbox" checked> Show editor minimap</label>
+<label class="setting-option"><input id="wordWrapToggle" type="checkbox" checked> Word wrap</label>
+<label class="setting-option"><input id="autosaveToggle" type="checkbox" checked> Local autosave</label>
+<div class="modal-actions"><button id="closeSettings">Close</button><button class="primary" id="saveSettings">Apply settings</button></div>
+</div></div>
+<div class="modalback" id="commandModal"><div class="modal">
+<h3>Command palette</h3><input class="command-search" id="commandSearch" placeholder="Search commands…">
+<div id="commandList" class="command-list"></div>
+<div class="modal-actions"><button id="closeCommands">Close</button></div>
+</div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.52.2/min/vs/loader.min.js"></script>
+<script>
+(() => {
+  const API_BASE = ""; // Backend endpoints are intentionally server-side.
+  const STORAGE_KEY = "velox-studio-workspace-v1";
+  const DEFAULT_FILES = {
+    "main.vx": `fn main() {\n    let mut total: i64 = 0;\n    for i in 0..10 {\n        total = total + i;\n    }\n    println(total);\n}\n`,
+    "README.md": "# Velox Project\n\nVelox-only workspace. Edit `.vx` files and build with the Velox compiler.\n"
+  };
+  let files = {...DEFAULT_FILES}, activeFile = "main.vx", editor = null, monacoReady = false;
+  let activeController = null, lastBuild = null, currentCompilerView = "AST";
+  const $ = id => document.getElementById(id);
+  const stdout = (s, cls="out") => { $("stdout").textContent=s||""; $("stdout").className="console "+cls; };
+  const stderr = s => $("stderr").textContent=s||"";
+  const isCode = name => name.endsWith(".vx");
+  function syncFile(){if(editor && isCode(activeFile)) files[activeFile]=editor.getValue();}
+  function saveWorkspace(){
+    if(!$("autosaveToggle") || $("autosaveToggle").checked){
+      try{localStorage.setItem(STORAGE_KEY,JSON.stringify({files,activeFile}));$("saveStatus").textContent="● LOCAL SAVED";}
+      catch{$("saveStatus").textContent="● SAVE UNAVAILABLE";}
+    }
+  }
+  function loadWorkspace(){
+    try{const x=JSON.parse(localStorage.getItem(STORAGE_KEY)||"null");if(x&&x.files&&typeof x.files==="object"){files=x.files;activeFile=x.activeFile in files?x.activeFile:Object.keys(files)[0]||"main.vx";}}
+    catch{}
+  }
+  function selectFile(name){
+    syncFile(); if(!(name in files))return; activeFile=name; renderTree();
+    if(editor){editor.setValue(isCode(name)?files[name]:"// Select a .vx source file to edit.");editor.updateOptions({readOnly:!isCode(name)});}
+    saveWorkspace();
+  }
+  function renderTree(){
+    const tree=$("fileTree");tree.innerHTML="";
+    Object.keys(files).sort((a,b)=>a.localeCompare(b)).forEach(name=>{
+      const d=document.createElement("div");d.className="treeitem"+(name===activeFile?" active":"");d.dataset.file=name;
+      const icon=document.createElement("span");icon.className="fileicon";icon.textContent=isCode(name)?"◆":"▤";
+      const label=document.createElement("span");label.textContent=name;
+      const actions=document.createElement("span");actions.className="file-actions";actions.textContent="···";
+      actions.onclick=e=>{e.stopPropagation();fileMenu(name);};
+      d.append(icon,label,actions);d.onclick=()=>selectFile(name);tree.append(d);
+    });
+  }
+  function addFile(){
+    const name=prompt("New Velox file path (e.g. src/math.vx):");if(!name)return;
+    if(!/^[\w./-]+$/.test(name)||name.startsWith("/")||name.split("/").includes("..")||!name.endsWith(".vx")){alert("Only safe .vx file paths are allowed.");return;}
+    if(name in files){alert("File already exists.");return;}files[name]="";selectFile(name);saveWorkspace();
+  }
+  function fileMenu(name){
+    const action=prompt(`File: ${name}\nType R to rename, D to delete, anything else to cancel:`);if(!action)return;
+    if(action.toLowerCase()==="r"){
+      const next=prompt("New .vx path:",name);if(!next||!next.endsWith(".vx")||next in files||next.includes(".."))return;
+      files[next]=files[name];delete files[name];if(activeFile===name)activeFile=next;renderTree();if(editor&&activeFile===next)editor.setValue(files[next]);saveWorkspace();
+    }else if(action.toLowerCase()==="d"){
+      if(!confirm(`Delete ${name}?`))return;delete files[name];if(activeFile===name)activeFile=Object.keys(files)[0]||"main.vx";
+      if(!Object.keys(files).length)files["main.vx"]="fn main() {\\n}\\n";selectFile(activeFile);saveWorkspace();
+    }
+  }
+  function setTab(tab){
+    document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("active",t.dataset.tab===tab));
+    $("ioPanel").style.display=tab==="io"?"flex":"none";
+    $("terminalPanel").style.display=tab==="terminal"?"flex":"none";
+    $("diagnosticsPanel").style.display=tab==="diagnostics"?"block":"none";
+    $("compilerPanel").style.display=tab==="compiler"?"block":"none";
+  }
+  function markersFromDiagnostics(diags){
+    if(!monacoReady||!editor)return;
+    const markers=(diags||[]).filter(x=>x.line).map(x=>({
+      startLineNumber:Math.max(1,x.line|0),startColumn:Math.max(1,x.column|0),
+      endLineNumber:Math.max(1,(x.endLine||x.line)|0),endColumn:Math.max(2,(x.endColumn||((x.column||1)+1))|0),
+      message:String(x.message||"Velox compiler error"),
+      severity:x.severity==="warning"?monaco.MarkerSeverity.Warning:monaco.MarkerSeverity.Error
+    }));
+    monaco.editor.setModelMarkers(editor.getModel(),"velox",markers);
+    $("diagnostics").textContent=markers.length?markers.map(m=>`Line ${m.startLineNumber}:${m.startColumn} — ${m.message}`).join("\\n"):"No diagnostics.";
+  }
+  async function requestJSON(path,body,signal){
+    const r=await fetch(API_BASE+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(d.error||`HTTP ${r.status}`);return d;
+  }
+  function sourcePayload(){syncFile();return {language:"velox",files,entry:activeFile,source:files[activeFile],optimization:$("optimization").value,timeout_ms:5000};}
+  async function runAction(kind){
+    if(!isCode(activeFile)){stdout("Select a .vx source file first.","err");return;}
+    if(activeController)activeController.abort();
+    activeController=new AbortController();const signal=activeController.signal;
+    $("runBtn").disabled=true;$("buildBtn").disabled=true;$("stopBtn").disabled=false;
+    stdout(kind==="build"?"Building Velox project…":"Running Velox program…","muted");stderr("");
+    try{
+      const data=await requestJSON(kind==="build"?"/api/build":"/api/run",{...sourcePayload(),stdin:$("stdin").value},signal);
+      lastBuild=data;stdout(data.stdout||data.message||`${kind==="build"?"Build":"Run"} completed.`,"out");stderr(data.stderr||"");
+      markersFromDiagnostics(data.diagnostics||[]);
+      if(data.exit_code!==undefined&&data.exit_code!==0)stdout((data.stdout||"")+`\\n[exit code ${data.exit_code}]`,"err");
+      if(data.timed_out)stderr((data.stderr||"")+"\\nExecution timed out. Worker must be terminated and destroyed.");
+      if(data.artifact_id)$("saveStatus").textContent="● BUILD READY";
+    }catch(e){
+      if(e.name==="AbortError"){stdout("Run stopped by user.","muted");}
+      else{stdout("Velox backend unavailable.","err");stderr(`${e.message}\\n\\nThis is the IDE frontend. Connect a trusted Velox backend at ${kind==="build"?"/api/build":"/api/run"}. Never execute submitted source in the web server process.`);}
+    }finally{activeController=null;$("runBtn").disabled=false;$("buildBtn").disabled=false;$("stopBtn").disabled=true;}
+  }
+  async function formatCode(){
+    if(!isCode(activeFile))return;syncFile();
+    try{const d=await requestJSON("/api/format",{language:"velox",file:activeFile,code:files[activeFile]});
+      if(typeof d.code!=="string")throw new Error("Invalid formatter response");
+      files[activeFile]=d.code;if(editor)editor.setValue(d.code);saveWorkspace();stdout("Velox formatting complete.","ok");
+    }catch(e){stdout("Velox formatter backend unavailable: "+e.message,"err");}
+  }
+  async function inspectCompiler(view){
+    syncFile();currentCompilerView=view;setTab("compiler");$("compilerTitle").textContent=`COMPILER INSPECTOR · ${view}`;
+    $("compilerData").className="";$("compilerData").textContent=`Requesting ${view} from Velox compiler…`;
+    try{const d=await requestJSON(view==="AST"?"/api/ast":"/api/emit-c",sourcePayload());
+      const value=view==="AST"?(d.ast??d.output):(d.c_source??d.code??d.output);
+      $("compilerData").textContent=typeof value==="string"?value:JSON.stringify(value,null,2);
+    }catch(e){$("compilerData").textContent=`${view} endpoint unavailable: ${e.message}\\n\\nExpected backend endpoint: ${view==="AST"?"/api/ast":"/api/emit-c"}`;}
+  }
+  function importFiles(fileList){
+    [...fileList].forEach(file=>{
+      if(!file.name.endsWith(".vx")&&!file.name.endsWith(".md"))return;
+      const reader=new FileReader();reader.onload=()=>{files[file.webkitRelativePath||file.name]=String(reader.result||"");renderTree();saveWorkspace();};reader.readAsText(file);
+    });
+  }
+  function exportProject(){
+    syncFile();const blob=new Blob([JSON.stringify({name:"velox-project",files},null,2)],{type:"application/json"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="velox-project.json";a.click();URL.revokeObjectURL(a.href);
+  }
+  const commands=[
+    ["Run project",()=>runAction("run")],["Build project",()=>runAction("build")],
+    ["Format current file",formatCode],["Show AST",()=>inspectCompiler("AST")],
+    ["Show generated C",()=>inspectCompiler("C Backend")],["New Velox file",addFile],
+    ["Export project",exportProject],["Open settings",()=>$("settingsModal").style.display="flex"]
+  ];
+  function renderCommands(filter=""){
+    const list=$("commandList");list.innerHTML="";
+    commands.filter(x=>x[0].toLowerCase().includes(filter.toLowerCase())).forEach(([label,fn])=>{
+      const b=document.createElement("button");b.textContent=label;b.style.textAlign="left";b.onclick=()=>{$("commandModal").style.display="none";fn();};list.append(b);
+    });
+  }
+  $("runBtn").onclick=()=>runAction("run");$("runBottom").onclick=()=>runAction("run");
+  $("buildBtn").onclick=()=>runAction("build");$("stopBtn").onclick=()=>activeController&&activeController.abort();
+  $("formatBtn").onclick=formatCode;$("formatTop").onclick=formatCode;
+  $("astBtn").onclick=()=>inspectCompiler("AST");$("cBtn").onclick=()=>inspectCompiler("C Backend");
+  $("newFileBtn").onclick=addFile;$("addFile").onclick=addFile;$("downloadBtn").onclick=exportProject;
+  $("importBtn").onclick=()=>$("importInput").click();$("importInput").onchange=e=>importFiles(e.target.files);
+  $("clearOut").onclick=()=>{stdout("");stderr("");};
+  document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>setTab(t.dataset.tab));
+  $("securityBtn").onclick=()=>$("securityModal").style.display="flex";$("closeSecurity").onclick=()=>$("securityModal").style.display="none";
+  $("settingsBtn").onclick=()=>$("settingsModal").style.display="flex";$("closeSettings").onclick=()=>$("settingsModal").style.display="none";
+  $("saveSettings").onclick=()=>{
+    if(editor)editor.updateOptions({fontSize:Math.min(24,Math.max(10,Number($("fontSize").value)||13)),minimap:{enabled:$("minimapToggle").checked},wordWrap:$("wordWrapToggle").checked?"on":"off"});
+    saveWorkspace();$("settingsModal").style.display="none";
+  };
+  $("autosaveToggle").onchange=saveWorkspace;
+  $("commandBtn").onclick=()=>{$("commandModal").style.display="flex";$("commandSearch").value="";renderCommands();$("commandSearch").focus();};
+  $("closeCommands").onclick=()=>$("commandModal").style.display="none";
+  $("commandSearch").oninput=e=>renderCommands(e.target.value);
+  document.addEventListener("keydown",e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();$("commandBtn").click();}
+    if((e.ctrlKey||e.metaKey)&&e.key==="s"){e.preventDefault();syncFile();saveWorkspace();stdout("Workspace saved locally.","ok");}
+  });
+  $("sendTerminal").onclick=()=>{$("terminal").textContent="PTY WebSocket backend is not connected. Configure /ws/terminal to enable interactive stdin.";};
+  async function checkBackend(){
+    try{const r=await fetch(API_BASE+"/api/health",{cache:"no-store"});if(!r.ok)throw 0;
+      $("backendStatus").textContent="● BACKEND ONLINE";$("backendStatus").classList.add("ready");}
+    catch{$("backendStatus").textContent="● BACKEND OFFLINE";$("backendStatus").classList.remove("ready");}
+  }
+  loadWorkspace();if(!(activeFile in files))activeFile=Object.keys(files)[0]||"main.vx";renderTree();
+  if(window.require){
+    require.config({paths:{vs:"https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.52.2/min/vs"}});
+    require(["vs/editor/editor.main"],()=>{
+      monacoReady=true;monaco.languages.register({id:"velox"});
+      monaco.languages.setMonarchTokensProvider("velox",{tokenizer:{root:[
+        [/\b(fn|let|mut|if|else|while|for|parallel|return|struct|pub|use|true|false|match|enum|impl|trait|async|await|break|continue)\b/,"keyword"],
+        [/\b(i8|i16|i32|i64|i128|u8|u16|u32|u64|f32|f64|bool|str|void)\b/,"type"],
+        [/\b(print|println|len|assert|panic)\b/,"predefined"],
+        [/\/\/.*$/,"comment"],[/#.*$/,"comment"],[/"([^"\\]|\\.)*"/,"string"],
+        [/\b\d+(\.\d+)?\b/,"number"],[/[a-zA-Z_]\w*/,"identifier"],[/[{}()[\]]/,"@brackets"],[/[=+\-*\/<>!%&|]+/,"operator"]
+      ]}});
+      monaco.languages.registerCompletionItemProvider("velox",{provideCompletionItems:()=>({suggestions:[
+        {label:"fn",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"fn ${1:main}() {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"println",kind:monaco.languages.CompletionItemKind.Function,insertText:"println(${1:value});",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"parallel for",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"parallel for ${1:i} in ${2:0}..${3:10} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"let mut",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"let mut ${1:name}: ${2:i64} = ${3:0};",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"struct",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"struct ${1:Name} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet}
+      ]})});
+      editor=monaco.editor.create($("editor"),{value:isCode(activeFile)?files[activeFile]:"// Select a .vx source file to edit.",language:"velox",theme:"vs-dark",automaticLayout:true,
+        fontFamily:"DM Mono",fontSize:13,lineHeight:22,minimap:{enabled:true},wordWrap:"on",tabSize:4,insertSpaces:true,
+        scrollBeyondLastLine:false,renderWhitespace:"selection",bracketPairColorization:{enabled:true},guides:{bracketPairs:true},
+        quickSuggestions:true,suggestOnTriggerCharacters:true,multiCursorModifier:"alt",matchBrackets:"always",
+        readOnly:!isCode(activeFile),padding:{top:14,bottom:14}});
+      editor.onDidChangeCursorPosition(e=>$("cursorPos").textContent=`Ln ${e.position.lineNumber}, Col ${e.position.column}`);
+      editor.onDidChangeModelContent(()=>{if(isCode(activeFile)){files[activeFile]=editor.getValue();$("saveStatus").textContent="● UNSAVED";saveWorkspace();}});
+      $("editorLang").textContent="VELOX";
+    });
+  }else{
+    const ta=document.createElement("textarea");ta.className="editor-fallback";ta.value=files[activeFile]||"";$("editor").append(ta);
+    ta.oninput=()=>{files[activeFile]=ta.value;saveWorkspace();};
+  }
+  checkBackend();renderCommands();
+})();
+</script>
+</body>
+</html>

@@ -61,4 +61,5 @@ veloxc
 # Selfhost local executable
 /selfhost/src/main
 complier.html
+!docs/complier.html
 experiments/

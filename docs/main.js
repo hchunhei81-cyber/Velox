@@ -131,19 +131,3 @@ if (copyBtn) {
 /* ---------------- init ---------------- */
 
 setLanguage(currentLanguage);
-
-document.addEventListener("DOMContentLoaded", () => {
-  if (typeof window.createCursorRingField !== "function") return;
-  const canvas = document.getElementById("ring-field");
-  if (!canvas) return;
-
-  window.createCursorRingField(canvas, {
-    background: "#080b09",
-    colors: ["#71e59a", "#1e8f4b", "#0b1410"], // Velox 绿 → 深绿 → 近黑
-    density: 240,
-    dotSize: 90,
-    speed: 6,
-    ring: { push: 35, width: 8, radius: 10, turbulence: 50 },
-    trackWindow: true,
-  });
-});
