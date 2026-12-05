@@ -6,6 +6,7 @@ pub enum Tok {
     Str(String),
     Fn,
     Struct,
+    Enum,
     Let,
     Mut,
     Return,
@@ -183,6 +184,7 @@ impl<'a> Lexer<'a> {
                 let kind = match s.as_str() {
                     "fn" => Tok::Fn,
                     "struct" => Tok::Struct,
+                    "enum" => Tok::Enum,
                     "let" => Tok::Let,
                     "mut" => Tok::Mut,
                     "return" => Tok::Return,
