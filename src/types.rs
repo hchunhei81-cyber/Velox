@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone)]
 struct FnInfo {
     params: Vec<Ty>,
+    defaults: Vec<Option<Expr>>,
     ret: Ty,
     vis: Vis,
     origin: String,
@@ -20,6 +21,13 @@ struct VarInfo {
 #[derive(Clone)]
 struct StructInfo {
     fields: HashMap<String, Ty>,
+    vis: Vis,
+    origin: String,
+}
+
+#[derive(Clone)]
+struct EnumInfo {
+    variants: HashMap<String, i64>,
     vis: Vis,
     origin: String,
 }
@@ -81,6 +89,7 @@ fn validate_struct_cycles(structs: &[StructDef]) -> Result<(), String> {
 pub struct Checker {
     fns: HashMap<String, FnInfo>,
     structs: HashMap<String, StructInfo>,
+    enums: HashMap<String, EnumInfo>,
     python_imports: HashSet<String>,
     error_span: Cell<Option<Span>>,
     loop_depth: Cell<usize>,
@@ -116,6 +125,7 @@ impl Checker {
             "print".into(),
             FnInfo {
                 params: vec![],
+                defaults: vec![],
                 ret: Ty::Void,
                 vis: Vis::Public,
                 origin: "<builtin>".into(),
@@ -125,6 +135,7 @@ impl Checker {
             "println".into(),
             FnInfo {
                 params: vec![Ty::Str],
+                defaults: vec![None],
                 ret: Ty::Void,
                 vis: Vis::Public,
                 origin: "<builtin>".into(),
@@ -148,6 +159,7 @@ impl Checker {
             fns.insert(
                 name.into(),
                 FnInfo {
+                    defaults: vec![None; params.len()],
                     params,
                     ret,
                     vis: Vis::Public,
@@ -159,6 +171,7 @@ impl Checker {
         Self {
             fns,
             structs: HashMap::new(),
+            enums: HashMap::new(),
             python_imports: HashSet::new(),
             error_span: Cell::new(None),
             loop_depth: Cell::new(0),
@@ -183,6 +196,7 @@ impl Checker {
         self.fns.insert(
             name.into(),
             FnInfo {
+                defaults: vec![None; params.len()],
                 params,
                 ret,
                 vis: Vis::Public,
@@ -204,8 +218,27 @@ impl Checker {
             }
             self.python_imports.insert(module.clone());
         }
+        for en in &p.enums {
+            if self.enums.contains_key(&en.name) || self.structs.contains_key(&en.name) {
+                return Err(format!("E0105: duplicate type name `{}`", en.name));
+            }
+            let variants = en
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(tag, name)| (name.clone(), tag as i64))
+                .collect();
+            self.enums.insert(
+                en.name.clone(),
+                EnumInfo {
+                    variants,
+                    vis: en.vis,
+                    origin: en.origin.clone(),
+                },
+            );
+        }
         for st in &p.structs {
-            if self.structs.contains_key(&st.name) {
+            if self.structs.contains_key(&st.name) || self.enums.contains_key(&st.name) {
                 return Err(format!("E0105: duplicate struct `{}`", st.name));
             }
             let mut fields = HashMap::new();
@@ -237,8 +270,38 @@ impl Checker {
             }
         }
         for f in &p.fns {
-            for (_, ty) in &f.params {
+            if f.is_extern
+                && (f.params.iter().any(|(_, ty)| matches!(ty, Ty::Option(_)))
+                    || matches!(f.ret, Ty::Option(_)))
+            {
+                return Err(format!(
+                    "E0308: Python FFI function '{}' cannot expose Option types",
+                    f.name
+                ));
+            }
+            if f.defaults.len() != f.params.len() {
+                return Err(format!(
+                    "E0308: invalid default parameter metadata for `{}`",
+                    f.name
+                ));
+            }
+            if f.is_extern && f.defaults.iter().any(Option::is_some) {
+                return Err(format!(
+                    "E0308: extern function `{}` cannot have default parameters",
+                    f.name
+                ));
+            }
+            let mut saw_default = false;
+            for ((name, ty), default) in f.params.iter().zip(&f.defaults) {
                 self.validate_type(ty, &f.origin, false)?;
+                if default.is_some() {
+                    saw_default = true;
+                } else if saw_default {
+                    return Err(format!(
+                        "E0308: required parameter `{}` follows a default parameter",
+                        name
+                    ));
+                }
             }
             self.validate_type(&f.ret, &f.origin, true)?;
         }
@@ -259,6 +322,7 @@ impl Checker {
                 f.name.clone(),
                 FnInfo {
                     params: f.params.iter().map(|(_, t)| t.clone()).collect(),
+                    defaults: f.defaults.clone(),
                     ret: f.ret.clone(),
                     vis: f.vis,
                     origin: f.origin.clone(),
@@ -269,6 +333,18 @@ impl Checker {
         for f in &p.fns {
             if f.is_extern {
                 continue;
+            }
+            let default_env = HashMap::new();
+            for ((name, param_ty), default) in f.params.iter().zip(&f.defaults) {
+                if let Some(value) = default {
+                    let actual = self.check_expr(value, &default_env, &f.origin)?;
+                    if !types_compatible(param_ty, &actual) {
+                        return Err(format!(
+                            "E0308: default value for parameter `{}` has type {:?}, but {:?} was expected",
+                            name, actual, param_ty
+                        ));
+                    }
+                }
             }
             let mut env = HashMap::new();
             for (name, ty) in &f.params {
@@ -311,6 +387,27 @@ impl Checker {
                     return Err(format!("E0301: struct `{}` is private", name));
                 }
                 Ok(())
+            }
+            Ty::Enum(name) => {
+                let info = self
+                    .enums
+                    .get(name)
+                    .ok_or_else(|| format!("E0308: unknown enum type `{}`", name))?;
+                if info.vis == Vis::Private && info.origin != origin {
+                    return Err(format!("E0301: enum `{}` is private", name));
+                }
+                Ok(())
+            }
+            Ty::Option(inner) => {
+                if !matches!(
+                    inner.as_ref(),
+                    Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Enum(_)
+                ) {
+                    return Err(
+                        "E0308: Option supports i64, f64, bool, str, and enum payloads".into(),
+                    );
+                }
+                self.validate_type(inner, origin, false)
             }
             _ => Ok(()),
         }
@@ -357,13 +454,18 @@ impl Checker {
                 }
                 let it = self.check_expr(init, env, origin)?;
                 let t = ty.clone().unwrap_or(it.clone());
+                if ty.is_none() && matches!(&it, Ty::Option(inner) if **inner == Ty::Void) {
+                    return Err(
+                        "E0308: cannot infer the type of None; add an Option<T> annotation".into(),
+                    );
+                }
                 if t == Ty::Void {
                     return Err(format!(
                         "E0308: `{}` cannot be declared with type void",
                         name
                     ));
                 }
-                if t != it {
+                if !types_compatible(&t, &it) {
                     self.mark_error_span(expr_span(init));
                     return Err(format!(
                         "E0308: `{}` is declared as {:?}, but its initializer has type {:?}",
@@ -495,7 +597,7 @@ impl Checker {
                 match e {
                     Some(expr) => {
                         let t = self.check_expr(expr, env, origin)?;
-                        if &t != ret {
+                        if !types_compatible(ret, &t) {
                             self.mark_error_span(expr_span(expr));
                             return Err(format!(
                                 "E0309: return type is {:?}, but {:?} was expected",
@@ -675,65 +777,137 @@ impl Checker {
                 Ok(yt)
             }
             Expr::Match(scrutinee, arms) => {
-                if self.check_expr(scrutinee, env, origin)? != Ty::I64 {
+                let scrutinee_ty = self.check_expr(scrutinee, env, origin)?;
+                if !matches!(scrutinee_ty, Ty::I64 | Ty::Enum(_)) {
                     self.mark_error_span(expr_span(scrutinee));
-                    return Err("E0308: match scrutinee must have type i64".into());
+                    return Err("E0308: match scrutinee must be an integer or enum".into());
                 }
-
                 if arms.is_empty() {
                     return Err("E0308: match must contain at least one arm".into());
                 }
-
-                let mut seen = std::collections::HashSet::new();
+                let enum_name = match &scrutinee_ty {
+                    Ty::Enum(name) => Some(name.as_str()),
+                    _ => None,
+                };
+                let mut seen_int = HashSet::new();
+                let mut seen_enum = HashSet::new();
                 let mut has_wildcard = false;
                 let mut result_ty: Option<Ty> = None;
-
                 for (index, (pattern, value)) in arms.iter().enumerate() {
                     match pattern {
-                        Some(n) => {
+                        MatchPattern::Int(n) if enum_name.is_none() => {
                             if has_wildcard {
-                                return Err(
-                                    "E0308: wildcard pattern must be the final match arm".into()
-                                );
+                                return Err("E0308: wildcard pattern must be final".into());
                             }
-                            if !seen.insert(*n) {
+                            if !seen_int.insert(*n) {
                                 return Err(format!("E0308: duplicate match pattern `{}`", n));
                             }
                         }
-                        None => {
+                        MatchPattern::EnumVariant {
+                            enum_name: pn,
+                            variant,
+                            tag,
+                        } if enum_name == Some(pn.as_str()) => {
                             if has_wildcard {
-                                return Err("E0308: duplicate wildcard match pattern".into());
+                                return Err("E0308: wildcard pattern must be final".into());
+                            }
+                            let info = self
+                                .enums
+                                .get(pn)
+                                .ok_or_else(|| format!("E0308: unknown enum `{}`", pn))?;
+                            if info.variants.get(variant) != Some(tag) {
+                                return Err(format!(
+                                    "E0308: unknown enum variant `{}::{}`",
+                                    pn, variant
+                                ));
+                            }
+                            if !seen_enum.insert(*tag) {
+                                return Err(format!(
+                                    "E0308: duplicate enum variant `{}::{}`",
+                                    pn, variant
+                                ));
+                            }
+                        }
+                        MatchPattern::Wildcard => {
+                            if has_wildcard {
+                                return Err("E0308: duplicate wildcard".into());
                             }
                             has_wildcard = true;
                             if index + 1 != arms.len() {
-                                return Err(
-                                    "E0308: wildcard pattern must be the final match arm".into()
-                                );
+                                return Err("E0308: wildcard pattern must be final".into());
                             }
                         }
+                        MatchPattern::Int(_) => {
+                            return Err("E0308: integer pattern cannot match enum".into())
+                        }
+                        MatchPattern::EnumVariant { enum_name: pn, .. } => {
+                            return Err(format!(
+                                "E0308: enum `{}` does not match scrutinee type",
+                                pn
+                            ))
+                        }
                     }
-
                     let branch_ty = self.check_expr(value, env, origin)?;
                     if let Some(expected) = &result_ty {
                         if *expected != branch_ty {
                             self.mark_error_span(expr_span(value));
-                            return Err("E0308: match branches must have the same type".into());
+                            return Err("E0308: match branches must have same type".into());
                         }
                     } else {
                         result_ty = Some(branch_ty);
                     }
                 }
-
-                if !has_wildcard {
-                    return Err("E0308: match requires a final `_` wildcard arm".into());
+                if let Some(name) = enum_name {
+                    let info = self
+                        .enums
+                        .get(name)
+                        .ok_or_else(|| format!("E0308: unknown enum `{}`", name))?;
+                    if !has_wildcard && seen_enum.len() != info.variants.len() {
+                        return Err(format!("E0308: match on enum `{}` is not exhaustive", name));
+                    }
+                } else if !has_wildcard {
+                    return Err("E0308: integer match requires `_`".into());
                 }
-
                 Ok(result_ty.unwrap())
+            }
+            Expr::EnumVariant {
+                enum_name,
+                variant,
+                tag,
+            } => {
+                let info = self
+                    .enums
+                    .get(enum_name)
+                    .ok_or_else(|| format!("E0308: unknown enum `{}`", enum_name))?;
+                if info.vis == Vis::Private && info.origin != origin {
+                    return Err(format!("E0301: enum `{}` is private", enum_name));
+                }
+                if info.variants.get(variant) != Some(tag) {
+                    return Err(format!(
+                        "E0308: unknown enum variant `{}::{}`",
+                        enum_name, variant
+                    ));
+                }
+                Ok(Ty::Enum(enum_name.clone()))
             }
             Expr::Int(_) => Ok(Ty::I64),
             Expr::Float(_) => Ok(Ty::F64),
             Expr::Bool(_) => Ok(Ty::Bool),
             Expr::Str(_) => Ok(Ty::Str),
+            Expr::Some(inner) => {
+                let inner_ty = self.check_expr(inner, env, origin)?;
+                if !matches!(
+                    inner_ty,
+                    Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Enum(_)
+                ) {
+                    return Err(format!(
+                        "E0308: Option does not support payload type {:?}",
+                        inner_ty
+                    ));
+                }
+                Ok(Ty::Option(Box::new(inner_ty)))
+            }
+            Expr::None => Ok(Ty::Option(Box::new(Ty::Void))),
             Expr::Array(items) => {
                 for item in items {
                     if self.check_expr(item, env, origin)? != Ty::I64 {
@@ -985,7 +1159,22 @@ impl Checker {
                 Ok(Ty::F64)
             }
             Expr::MethodCall(receiver, method, args) => {
-                if self.check_expr(receiver, env, origin)? != Ty::ArrayI64 {
+                let receiver_ty = self.check_expr(receiver, env, origin)?;
+                if let Ty::Option(inner) = receiver_ty {
+                    if method != "unwrap" {
+                        return Err(format!("E0502: unsupported Option method `{}()`", method));
+                    }
+                    if !args.is_empty() {
+                        return Err("E0308: Option.unwrap() expects no arguments".into());
+                    }
+                    if *inner == Ty::Void {
+                        return Err(
+                            "E0308: cannot unwrap None without a concrete Option<T> type".into(),
+                        );
+                    }
+                    return Ok(*inner);
+                }
+                if receiver_ty != Ty::ArrayI64 {
                     self.mark_error_span(expr_span(receiver));
                     return Err(format!(
                         "E0308: method `{}()` requires an [i64] array receiver",
@@ -1076,17 +1265,25 @@ impl Checker {
                         n, info.origin, origin
                     ));
                 }
-                if info.params.len() != args.len() {
+                let optional = info
+                    .defaults
+                    .iter()
+                    .rev()
+                    .take_while(|d| d.is_some())
+                    .count();
+                let required = info.params.len() - optional;
+                if args.len() < required || args.len() > info.params.len() {
                     return Err(format!(
-                        "E0308: `{}` expects {} arguments, but {} were provided",
+                        "E0308: `{}` expects {} to {} arguments, but {} were provided",
                         n,
+                        required,
                         info.params.len(),
                         args.len()
                     ));
                 }
                 for (arg, param) in args.iter().zip(&info.params) {
                     let t = self.check_expr(arg, env, origin)?;
-                    if &t != param {
+                    if !types_compatible(param, &t) {
                         self.mark_error_span(expr_span(arg));
                         return Err(format!(
                             "E0308: argument to `{}` has type {:?}, but {:?} was expected",
@@ -1098,6 +1295,14 @@ impl Checker {
             }
         }
     }
+}
+
+fn types_compatible(expected: &Ty, actual: &Ty) -> bool {
+    expected == actual
+        || matches!(
+            (expected, actual),
+            (Ty::Option(_), Ty::Option(inner)) if **inner == Ty::Void
+        )
 }
 
 impl Default for Checker {

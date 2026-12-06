@@ -33,12 +33,12 @@ pub fn generate_wrapper(libname: &str, fns: &[FfiFn]) -> String {
 
 fn argtype(t: &Ty) -> &'static str {
     match t {
-        Ty::I64 | Ty::ArrayI64 => "ctypes.c_int64",
+        Ty::I64 | Ty::ArrayI64 | Ty::Enum(_) => "ctypes.c_int64",
         Ty::F64 => "ctypes.c_double",
         Ty::Bool => "ctypes.c_bool",
         Ty::Str => "ctypes.c_char_p",
         Ty::Void => "None",
-        Ty::Struct(_) => "None",
+        Ty::Struct(_) | Ty::Option(_) => "None",
     }
 }
 fn restype(t: &Ty) -> &'static str {

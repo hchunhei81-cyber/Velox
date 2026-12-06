@@ -38,7 +38,7 @@ fn add_python_link_flags(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-use crate::ast::{FnDef, Program, StructDef, Vis};
+use crate::ast::{EnumDef, FnDef, Program, StructDef, Vis};
 use crate::ffi::{self, FfiFn};
 use std::collections::HashSet;
 use std::fs;
@@ -99,6 +99,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     // 1. Parse .vx source files
     let mut vx_fns = Vec::new();
     let mut vx_structs: Vec<StructDef> = Vec::new();
+    let mut vx_enums: Vec<EnumDef> = Vec::new();
     let mut python_imports = Vec::new();
     for f in &vx_files {
         let raw = fs::read_to_string(f)
@@ -114,9 +115,13 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
         for sd in &mut prog.structs {
             sd.origin = origin.clone();
         }
+        for en in &mut prog.enums {
+            en.origin = origin.clone();
+        }
         python_imports.extend(prog.python_imports);
         vx_fns.extend(prog.fns);
         vx_structs.extend(prog.structs);
+        vx_enums.extend(prog.enums);
     }
 
     // 2. Extract FFI functions from .h headers
@@ -137,6 +142,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
                         .enumerate()
                         .map(|(i, t)| (format!("a{}", i), t.clone()))
                         .collect(),
+                    defaults: vec![None; f.params.len()],
                     ret: f.ret,
                     body: Vec::new(),
                 },
@@ -148,6 +154,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     let prog = Program {
         fns: vx_fns,
         structs: vx_structs,
+        enums: vx_enums,
         python_imports,
     };
     let mut checker = crate::types::Checker::new();
@@ -166,6 +173,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     let prog = Program {
         fns: all,
         structs: prog.structs,
+        enums: prog.enums,
         python_imports: prog.python_imports,
     };
     let c = crate::codegen::c::CEmitter::new().emit(&prog)?;
@@ -210,6 +218,7 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
 
     let mut vx_fns = Vec::new();
     let mut vx_structs: Vec<StructDef> = Vec::new();
+    let mut vx_enums: Vec<EnumDef> = Vec::new();
     let mut python_imports = Vec::new();
     let mut exports: Vec<FfiFn> = Vec::new();
     for f in &vx_files {
@@ -243,9 +252,13 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         for sd in &mut prog.structs {
             sd.origin = origin.clone();
         }
+        for en in &mut prog.enums {
+            en.origin = origin.clone();
+        }
         python_imports.extend(prog.python_imports);
         vx_fns.extend(prog.fns);
         vx_structs.extend(prog.structs);
+        vx_enums.extend(prog.enums);
     }
 
     let mut extern_fns: Vec<FnDef> = Vec::new();
@@ -265,6 +278,7 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
                         .enumerate()
                         .map(|(i, t)| (format!("a{}", i), t.clone()))
                         .collect(),
+                    defaults: vec![None; f.params.len()],
                     ret: f.ret,
                     body: Vec::new(),
                 },
@@ -280,6 +294,7 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         fns: vx_fns,
 
         structs: vx_structs,
+        enums: vx_enums,
 
         python_imports,
     };
@@ -298,6 +313,7 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
     let prog = Program {
         fns: all,
         structs: prog.structs,
+        enums: prog.enums,
         python_imports: prog.python_imports,
     };
     let c = crate::codegen::c::CEmitter::new().emit(&prog)?;
@@ -453,6 +469,7 @@ mod extern_merge_tests {
     use crate::ast::Ty;
 
     fn declaration(origin: &str, params: Vec<Ty>, ret: Ty) -> FnDef {
+        let param_count = params.len();
         FnDef {
             name: "shared_api".into(),
             vis: Vis::Export,
@@ -463,6 +480,7 @@ mod extern_merge_tests {
                 .enumerate()
                 .map(|(i, ty)| (format!("a{i}"), ty))
                 .collect(),
+            defaults: vec![None; param_count],
             ret,
             body: Vec::new(),
         }
