@@ -112,7 +112,13 @@ impl Parser {
                 "bool" => Ok(Ty::Bool),
                 "str" => Ok(Ty::Str),
                 "void" => Ok(Ty::Void),
-                _ if self.enums.contains_key(&s) => Ok(Ty::I64),
+                "Option" => {
+                    self.eat(&Tok::Lt)?;
+                    let inner = self.ty()?;
+                    self.eat(&Tok::Gt)?;
+                    Ok(Ty::Option(Box::new(inner)))
+                }
+                _ if self.enums.contains_key(&s) => Ok(Ty::Enum(s)),
                 _ => Ok(Ty::Struct(s)),
             },
             t => {
@@ -125,6 +131,7 @@ impl Parser {
     pub fn program(&mut self) -> Result<Program, String> {
         let mut fns = Vec::new();
         let mut structs = Vec::new();
+        let mut enum_defs = Vec::new();
         let mut python_imports = Vec::new();
         while *self.peek() != Tok::Eof {
             if matches!(self.peek(), Tok::Ident(s) if s == "import") {
@@ -161,12 +168,14 @@ impl Parser {
                 }
                 self.eat(&Tok::LBrace)?;
                 let mut variants = std::collections::HashMap::new();
+                let mut variant_names = Vec::new();
                 let mut tag = 0i64;
                 while *self.peek() != Tok::RBrace {
                     let variant = self.ident()?;
                     if variants.insert(variant.clone(), tag).is_some() {
                         return Err(format!("duplicate variant `{}::{}`", enum_name, variant));
                     }
+                    variant_names.push(variant);
                     tag += 1;
                     if *self.peek() == Tok::Comma {
                         self.bump();
@@ -181,7 +190,13 @@ impl Parser {
                         enum_name
                     ));
                 }
-                self.enums.insert(enum_name, variants);
+                self.enums.insert(enum_name.clone(), variants);
+                enum_defs.push(EnumDef {
+                    name: enum_name,
+                    vis,
+                    origin: String::new(),
+                    variants: variant_names,
+                });
             } else if *self.peek() == Tok::Struct {
                 self.bump();
                 let name = self.ident()?;
@@ -212,6 +227,7 @@ impl Parser {
         Ok(Program {
             fns,
             structs,
+            enums: enum_defs,
             python_imports,
         })
     }
@@ -221,14 +237,30 @@ impl Parser {
         let name = self.ident()?;
         self.eat(&Tok::LParen)?;
         let mut params = Vec::new();
+        let mut defaults = Vec::new();
+        let mut saw_default = false;
         if *self.peek() != Tok::RParen {
             loop {
                 let p = self.ident()?;
                 self.eat(&Tok::Colon)?;
                 let t = self.ty()?;
+                let default = if *self.peek() == Tok::Eq {
+                    self.bump();
+                    saw_default = true;
+                    Some(self.expr()?)
+                } else {
+                    if saw_default {
+                        return Err("required parameters cannot follow default parameters".into());
+                    }
+                    None
+                };
                 params.push((p, t));
+                defaults.push(default);
                 if *self.peek() == Tok::Comma {
                     self.bump();
+                    if *self.peek() == Tok::RParen {
+                        break;
+                    }
                 } else {
                     break;
                 }
@@ -248,6 +280,7 @@ impl Parser {
             origin: String::new(),
             is_extern: false,
             params,
+            defaults,
             ret,
             body,
         })
@@ -702,12 +735,12 @@ impl Parser {
                     let scrutinee = scrutinee_result?;
 
                     self.eat(&Tok::LBrace)?;
-                    let mut arms: Vec<(Option<i64>, Expr)> = Vec::new();
+                    let mut arms: Vec<(MatchPattern, Expr)> = Vec::new();
 
                     while *self.peek() != Tok::RBrace {
                         let pattern = match self.bump() {
-                            Tok::Int(n) => Some(n),
-                            Tok::Ident(ref name) if name == "_" => None,
+                            Tok::Int(n) => MatchPattern::Int(n),
+                            Tok::Ident(ref name) if name == "_" => MatchPattern::Wildcard,
                             Tok::Ident(enum_name) => {
                                 self.eat(&Tok::Colon)?;
                                 self.eat(&Tok::Colon)?;
@@ -720,7 +753,11 @@ impl Parser {
                                     .ok_or_else(|| {
                                         format!("unknown enum variant `{}::{}`", enum_name, variant)
                                     })?;
-                                Some(tag)
+                                MatchPattern::EnumVariant {
+                                    enum_name,
+                                    variant,
+                                    tag,
+                                }
                             }
                             other => {
                                 self.error_span = self.last_span;
@@ -754,6 +791,10 @@ impl Parser {
                     ));
                 }
 
+                if name == "None" {
+                    return Ok(located(Expr::None, token_span));
+                }
+
                 if *self.peek() == Tok::Colon {
                     self.bump();
                     self.eat(&Tok::Colon)?;
@@ -764,7 +805,14 @@ impl Parser {
                         .and_then(|variants| variants.get(&variant))
                         .copied()
                         .ok_or_else(|| format!("unknown enum variant `{}::{}`", name, variant))?;
-                    return Ok(located(Expr::Int(tag), token_span));
+                    return Ok(located(
+                        Expr::EnumVariant {
+                            enum_name: name,
+                            variant,
+                            tag,
+                        },
+                        token_span,
+                    ));
                 }
 
                 if name == "py" {
@@ -831,7 +879,14 @@ impl Parser {
                     }
                     self.eat(&Tok::RParen)?;
                     let end = self.last_span.unwrap_or(token_span).end;
-                    let call = Expr::Call(name, args);
+                    let call = if name == "Some" {
+                        if args.len() != 1 {
+                            return Err("Some() expects exactly one argument".into());
+                        }
+                        Expr::Some(Box::new(args.into_iter().next().unwrap()))
+                    } else {
+                        Expr::Call(name, args)
+                    };
                     Ok(located(
                         located(call, token_span),
                         Span {

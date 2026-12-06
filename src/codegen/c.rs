@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 pub struct CEmitter {
     out: String,
     fn_ret: HashMap<String, Ty>,
+    fn_defaults: HashMap<String, Vec<Option<Expr>>>,
     var_ty: HashMap<String, Ty>, // Local variable types in the current function
     struct_fields: HashMap<String, HashMap<String, Ty>>,
     error: Option<String>,
@@ -17,6 +18,7 @@ impl CEmitter {
         Self {
             out: String::new(),
             fn_ret: HashMap::new(),
+            fn_defaults: HashMap::new(),
             var_ty: HashMap::new(),
             struct_fields: HashMap::new(),
             error: None,
@@ -35,8 +37,9 @@ impl CEmitter {
             .collect();
 
         self.out
-            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n\n");
+            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n\n");
         self.out.push_str("typedef const char* velox_str;\n\n");
+        self.out.push_str("typedef struct { bool is_some; union { int64_t i64; double f64; bool boolean; velox_str str; } value; } velox_option;\n\n");
         self.out.push_str(
             r#"
 #include <string.h>
@@ -392,6 +395,7 @@ static double velox_py_call_f64(const char *module_name,
         // Register return types
         for f in &p.fns {
             self.fn_ret.insert(f.name.clone(), f.ret.clone());
+            self.fn_defaults.insert(f.name.clone(), f.defaults.clone());
         }
         for (name, ret) in [
             ("read_file", Ty::Str),
@@ -743,11 +747,14 @@ static double velox_py_call_f64(const char *module_name,
     fn expr_ty(&self, e: &Expr) -> Ty {
         match e {
             Expr::Located(inner, _) => self.expr_ty(inner),
+            Expr::Some(inner) => Ty::Option(Box::new(self.expr_ty(inner))),
+            Expr::None => Ty::Option(Box::new(Ty::Void)),
             Expr::Ternary(_, yes, _) => self.expr_ty(yes),
             Expr::Match(_, arms) => arms
                 .first()
                 .map(|(_, value)| self.expr_ty(value))
                 .unwrap_or(Ty::I64),
+            Expr::EnumVariant { enum_name, .. } => Ty::Enum(enum_name.clone()),
             Expr::Int(_) => Ty::I64,
             Expr::Float(_) => Ty::F64,
             Expr::Bool(_) => Ty::Bool,
@@ -758,6 +765,12 @@ static double velox_py_call_f64(const char *module_name,
             Expr::Index(_, _) => Ty::I64,
             Expr::Slice(_, _, _) => Ty::Str,
             Expr::Var(n) => self.var_ty.get(n).cloned().unwrap_or(Ty::I64),
+            Expr::MethodCall(receiver, method, _) if method == "unwrap" => {
+                match self.expr_ty(receiver) {
+                    Ty::Option(inner) => *inner,
+                    _ => Ty::I64,
+                }
+            }
             Expr::MethodCall(_, method, _) => match method.as_str() {
                 "contains" => Ty::Bool,
                 "push" => Ty::Void,
@@ -810,25 +823,28 @@ static double velox_py_call_f64(const char *module_name,
             Expr::Match(scrutinee, arms) => {
                 let selector = self.expr(scrutinee);
                 let mut fallback = "0".to_string();
-
                 for (pattern, value) in arms.iter().rev() {
                     let branch = self.expr(value);
                     match pattern {
-                        Some(n) => {
-                            fallback = format!(
-                                "({} == {} ? {} : {})",
-                                "velox_match_value", n, branch, fallback
-                            );
+                        MatchPattern::Int(n) => {
+                            fallback =
+                                format!("(velox_match_value == {} ? {} : {})", n, branch, fallback)
                         }
-                        None => fallback = branch,
+                        MatchPattern::EnumVariant { tag, .. } => {
+                            fallback = format!(
+                                "(velox_match_value == {} ? {} : {})",
+                                tag, branch, fallback
+                            )
+                        }
+                        MatchPattern::Wildcard => fallback = branch,
                     }
                 }
-
                 format!(
                     "({{ int64_t velox_match_value = (int64_t)({}); {}; }})",
                     selector, fallback
                 )
             }
+            Expr::EnumVariant { tag, .. } => tag.to_string(),
             Expr::Not(inner) => format!("(!{})", self.expr(inner)),
             Expr::Neg(inner) => {
                 let value = self.expr(inner);
@@ -855,6 +871,24 @@ static double velox_py_call_f64(const char *module_name,
                 }
             }
             Expr::Str(s) => format!("\"{}\"", escape_c_string(s)),
+            Expr::Some(inner) => {
+                let field = match self.expr_ty(inner) {
+                    Ty::I64 | Ty::Enum(_) => "i64",
+                    Ty::F64 => "f64",
+                    Ty::Bool => "boolean",
+                    Ty::Str => "str",
+                    other => {
+                        self.error = Some(format!("unsupported Option payload type: {:?}", other));
+                        "i64"
+                    }
+                };
+                let value = self.expr(inner);
+                format!(
+                    "((velox_option){{ .is_some = true, .value.{} = {} }})",
+                    field, value
+                )
+            }
+            Expr::None => "((velox_option){ .is_some = false })".into(),
             Expr::Array(items) => {
                 let values: Vec<String> = items.iter().map(|item| self.expr(item)).collect();
                 if values.is_empty() {
@@ -964,6 +998,29 @@ static double velox_py_call_f64(const char *module_name,
                 )
             }
             Expr::MethodCall(receiver, method, args) => {
+                if method == "unwrap" {
+                    let field = match self.expr_ty(receiver) {
+                        Ty::Option(inner) => match *inner {
+                            Ty::I64 | Ty::Enum(_) => "i64",
+                            Ty::F64 => "f64",
+                            Ty::Bool => "boolean",
+                            Ty::Str => "str",
+                            other => {
+                                self.error =
+                                    Some(format!("unsupported Option payload type: {:?}", other));
+                                "i64"
+                            }
+                        },
+                        _ => "i64",
+                    };
+                    let value = self.expr(receiver);
+                    let temp = format!("velox_option_tmp_{}", self.temp_counter);
+                    self.temp_counter += 1;
+                    return format!(
+                        "({{ velox_option {} = {}; if (!{}.is_some) velox_runtime_fail(\"called unwrap on None\"); {}.value.{}; }})",
+                        temp, value, temp, temp, field
+                    );
+                }
                 let handle = self.expr(receiver);
                 match method.as_str() {
                     "push" => {
@@ -1026,7 +1083,14 @@ static double velox_py_call_f64(const char *module_name,
                         _ => format!("(void)({})", value),
                     };
                 }
-                let a: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+                let mut a: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+                if let Some(defaults) = self.fn_defaults.get(n).cloned() {
+                    for default in defaults.iter().skip(args.len()) {
+                        if let Some(value) = default {
+                            a.push(self.expr(value));
+                        }
+                    }
+                }
                 format!("{}({})", self.c_fn_name(n), a.join(", "))
             }
         }
@@ -1080,10 +1144,11 @@ fn escape_c_string(s: &str) -> String {
 
 fn c_ty(t: &Ty) -> String {
     match t {
-        Ty::I64 | Ty::ArrayI64 => "int64_t".into(),
+        Ty::I64 | Ty::ArrayI64 | Ty::Enum(_) => "int64_t".into(),
         Ty::F64 => "double".into(),
         Ty::Bool => "bool".into(),
         Ty::Str => "velox_str".into(),
+        Ty::Option(_) => "velox_option".into(),
         Ty::Void => "void".into(),
         Ty::Struct(name) => c_struct_name(name),
     }
@@ -1324,6 +1389,7 @@ fn count_parallel_reads(
             count_parallel_reads(start, outer, locals, access);
             count_parallel_reads(end, outer, locals, access);
         }
+        Expr::Some(inner) => count_parallel_reads(inner, outer, locals, access),
         Expr::Array(items) => {
             for item in items {
                 count_parallel_reads(item, outer, locals, access);
@@ -1334,7 +1400,12 @@ fn count_parallel_reads(
                 count_parallel_reads(e, outer, locals, access);
             }
         }
-        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) => {}
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::None
+        | Expr::EnumVariant { .. } => {}
     }
 }
 
@@ -1401,6 +1472,7 @@ fn count_var_occurrences(expr: &Expr, target: &str) -> usize {
                 + count_var_occurrences(start, target)
                 + count_var_occurrences(end, target)
         }
+        Expr::Some(inner) => count_var_occurrences(inner, target),
         Expr::Array(items) => items
             .iter()
             .map(|item| count_var_occurrences(item, target))
@@ -1409,7 +1481,12 @@ fn count_var_occurrences(expr: &Expr, target: &str) -> usize {
             .iter()
             .map(|(_, e)| count_var_occurrences(e, target))
             .sum(),
-        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) => 0,
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::None
+        | Expr::EnumVariant { .. } => 0,
     }
 }
 

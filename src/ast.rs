@@ -6,7 +6,9 @@ pub enum Ty {
     Str,
     Void,
     Struct(String),
+    Enum(String),
     ArrayI64,
+    Option(Box<Ty>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,12 +18,25 @@ pub enum Vis {
     Export,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum MatchPattern {
+    Int(i64),
+    EnumVariant {
+        enum_name: String,
+        variant: String,
+        tag: i64,
+    },
+    Wildcard,
+}
+
 #[derive(Debug, Clone)]
 pub enum Expr {
     Int(i64),
     Float(f64),
     Bool(bool),
     Str(String),
+    Some(Box<Expr>),
+    None,
     Array(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Slice(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -31,7 +46,12 @@ pub enum Expr {
     Var(String),
     Bin(Box<Expr>, BinOp, Box<Expr>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
-    Match(Box<Expr>, Vec<(Option<i64>, Expr)>),
+    Match(Box<Expr>, Vec<(MatchPattern, Expr)>),
+    EnumVariant {
+        enum_name: String,
+        variant: String,
+        tag: i64,
+    },
     Call(String, Vec<Expr>),
     PythonCall {
         module: String,
@@ -108,6 +128,7 @@ pub struct FnDef {
     pub origin: String,
     pub is_extern: bool, // Marks an FFI function
     pub params: Vec<(String, Ty)>,
+    pub defaults: Vec<Option<Expr>>,
     pub ret: Ty,
     pub body: Vec<Stmt>,
 }
@@ -121,8 +142,17 @@ pub struct StructDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub vis: Vis,
+    pub origin: String,
+    pub variants: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub fns: Vec<FnDef>,
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub python_imports: Vec<String>,
 }
