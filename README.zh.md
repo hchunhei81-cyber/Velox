@@ -355,6 +355,19 @@ Velox 仍处于 Bootstrap 阶段，主要限制包括：
 - [x] 对受支持模块调用的 CPython 嵌入
 - [ ] 自举编译器
 
+### 50 项开发路线图
+完整项目清单及验收标准（实现、正向测试、负向测试、回归测试、文档和 Stage 1 自举验证）请参阅 [`docs/projects_50.md`](docs/projects_50.md)。
+
+已完成项目摘要：
+- **01 — 三元表达式（`cond ? then_expr : else_expr`）**：右结合的条件表达式，要求条件为 `bool` 且两个分支类型一致；Stage 0（`veloxc`）和 Stage 1（`selfhost`）均已支持。
+- **02–03 — 多返回值与元组解构**：函数可返回 `(T1, T2, ...)`，并可通过 `let (a, b) = pair()` 解构元组，支持可变性和类型标注。
+- **04–05 — match 守卫与范围表达式**：支持 `match x { n if n > 0 => ..., _ => ... }` 的变量绑定和布尔守卫，以及一等公民 `1..10` / `1..=10` `Range` 值（`.len()`、`.contains()`、`.start()`、`.end()`、`for` / `parallel for` 和包含式切片）。
+- **06–08 — 展开、命名参数与默认参数**：列表字面量和调用可使用 `...list` 展开；支持 `fn_call(arg: val)` 命名参数；默认参数可引用前面的参数（例如 `fn f(a: i64, b: i64 = a * 2)`）。
+- **09–10 — 可选链与空值合并**：支持 `T?` 可选类型、`null` 字面量、`user?.field` 可选链和 `value ?? fallback` 空值合并。
+- **11–20 — 类型化与异构列表及列表方法**：支持 `[f64]`、`[bool]`、`[str]`、`[any]`（如 `[10, "Velox", true]`）、`.remove(index)`、`.clear()`、`.sort()`、`.reverse()`、`.insert(index, value)`，以及共享列表运行时上的 `items[start..end]` / `items[start..=end]` 切片。
+- **21–30 — 泛型、类型系统与引用**：支持泛型函数与结构体（`fn identity<T>`、`struct Box<T>`）及单态化与双向类型推断，支持 `Result<T, E>`（`Ok`/`Err`）、`type` 类型别名、`A | B` 联合类型、带 `T: Bound`约束的 `trait` 与 `impl`（`Numeric`、`Equatable`、`Printable` 和用户自定义 trait），以及 `&T` / `&mut T` 引用。
+- **31–40 — 控制流与错误处理**：支持 `switch` 表达式、可返回值的 `loop`、带标签的 `'outer` `break`/`continue`、后进先出的 `defer`、`?` 错误传播、`assert`/`panic`、`guard cond else { ... }`、`enum` 定义，以及结构体/枚举模式解构。
+
 ### 后续编译器与语言工作
 - [ ] 带命名空间的模块/包系统
 - [ ] 所有权与借用模型

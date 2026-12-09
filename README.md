@@ -367,6 +367,8 @@ Completed highlights:
 - **06–08 — Spread, Named Arguments & Default Parameters**: `...list` in list literals and calls, `fn_call(arg: val)` named arguments, and default parameters referencing earlier parameters (`fn f(a: i64, b: i64 = a * 2)`).
 - **09–10 — Optional Chaining & Null Coalescing**: `T?` optional types, `null` literal, `user?.field` optional chaining, and `value ?? fallback` null coalescing.
 - **11–20 — Typed & Heterogeneous Lists + List Methods**: `[f64]`, `[bool]`, `[str]`, `[any]` (`[10, "Velox", true]`), `.remove(index)`, `.clear()`, `.sort()`, `.reverse()`, `.insert(index, value)`, and `items[start..end]` / `items[start..=end]` slicing on a shared list runtime.
+- **21–30 — Generics, Type System & References**: generic functions & structs (`fn identity<T>`, `struct Box<T>`) with monomorphization & bidirectional inference, `Result<T, E>` (`Ok`/`Err`), `type` aliases, `A | B` union types, `trait` & `impl` with `T: Bound` constraints (`Numeric`, `Equatable`, `Printable`, user traits), and `&T` / `&mut T` references.
+- **31–40 — Control Flow & Error Handling**: `switch` expressions, value-returning `loop`, labeled `'outer` `break`/`continue`, LIFO `defer`, `?` error propagation, `assert`/`panic`, `guard cond else { ... }`, `enum` definitions, and struct/enum pattern destructuring.
 
 ### Future compiler and language work
 - [ ] Namespaced module/package system
