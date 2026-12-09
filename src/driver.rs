@@ -50,7 +50,11 @@ fn format_loc_err(file: &str, src: &str, span: Option<crate::lexer::Span>, msg: 
         let off = sp.start.min(src.len());
         let prefix = &src[..off];
         let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
-        let col = prefix.rsplit('\n').next().map(|l| l.chars().count() + 1).unwrap_or(1);
+        let col = prefix
+            .rsplit('\n')
+            .next()
+            .map(|l| l.chars().count() + 1)
+            .unwrap_or(1);
         format!("{}:{}:{}: {}", file, line, col, msg)
     } else {
         format!("{}: {}", file, msg)
@@ -126,7 +130,14 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
         }
         let toks = crate::lexer::Lexer::new(&stripped)
             .tokenize_spanned()
-            .map_err(|e| format_loc_err(&f.display().to_string(), &stripped, Some(e.span), &e.message))?;
+            .map_err(|e| {
+                format_loc_err(
+                    &f.display().to_string(),
+                    &stripped,
+                    Some(e.span),
+                    &e.message,
+                )
+            })?;
         let mut prog = crate::parser::Parser::new_spanned(toks)
             .program_with_span()
             .map_err(|(m, sp)| format_loc_err(&f.display().to_string(), &stripped, Some(sp), &m))?;
@@ -277,7 +288,14 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         let stripped = strip_using(&raw);
         let toks = crate::lexer::Lexer::new(&stripped)
             .tokenize_spanned()
-            .map_err(|e| format_loc_err(&f.display().to_string(), &stripped, Some(e.span), &e.message))?;
+            .map_err(|e| {
+                format_loc_err(
+                    &f.display().to_string(),
+                    &stripped,
+                    Some(e.span),
+                    &e.message,
+                )
+            })?;
         let mut prog = crate::parser::Parser::new_spanned(toks)
             .program_with_span()
             .map_err(|(m, sp)| format_loc_err(&f.display().to_string(), &stripped, Some(sp), &m))?;

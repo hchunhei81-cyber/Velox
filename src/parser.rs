@@ -91,7 +91,11 @@ impl Parser {
             Ok(())
         } else {
             self.error_span = Some(self.current_span());
-            Err(format!("E0103: expected `{}`, got `{}`", tok_desc(t), tok_desc(self.peek())))
+            Err(format!(
+                "E0103: expected `{}`, got `{}`",
+                tok_desc(t),
+                tok_desc(self.peek())
+            ))
         }
     }
     fn ident(&mut self) -> Result<String, String> {

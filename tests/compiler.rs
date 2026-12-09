@@ -2763,7 +2763,9 @@ fn test_e1_structured_error_codes() {
     assert!(!mod0.status.success() && String::from_utf8_lossy(&mod0.stderr).contains("E0310"));
 
     let bad_esc = Case::new("fn main() -> void { let s = \"\\q\"; }").compile();
-    assert!(!bad_esc.status.success() && String::from_utf8_lossy(&bad_esc.stderr).contains("E0102"));
+    assert!(
+        !bad_esc.status.success() && String::from_utf8_lossy(&bad_esc.stderr).contains("E0102")
+    );
 
     let unterm = Case::new("fn main() -> void { let s = \"abc; }").compile();
     assert!(!unterm.status.success() && String::from_utf8_lossy(&unterm.stderr).contains("E0101"));
@@ -2772,7 +2774,9 @@ fn test_e1_structured_error_codes() {
 #[test]
 fn test_format_placeholder_arity_and_explain_docs() {
     let fmt_err = Case::new("fn main() -> void { let s = format(\"hi {} {}\", 1); }").compile();
-    assert!(!fmt_err.status.success() && String::from_utf8_lossy(&fmt_err.stderr).contains("E0402"));
+    assert!(
+        !fmt_err.status.success() && String::from_utf8_lossy(&fmt_err.stderr).contains("E0402")
+    );
 
     assert!(std::path::Path::new("docs/errors/E0308.md").exists());
     assert!(std::path::Path::new("docs/errors/E0310.md").exists());
@@ -2812,6 +2816,14 @@ fn test_cli_error_includes_file_line_and_col() {
     let err = Case::new("fn main() -> void {\n    let x = \"unterminated;\n}").compile();
     let stderr = String::from_utf8_lossy(&err.stderr);
     assert!(!err.status.success());
-    assert!(stderr.contains(":2:"), "expected line number in stderr, got: {}", stderr);
-    assert!(stderr.contains("E0101"), "expected E0101 in stderr, got: {}", stderr);
+    assert!(
+        stderr.contains(":2:"),
+        "expected line number in stderr, got: {}",
+        stderr
+    );
+    assert!(
+        stderr.contains("E0101"),
+        "expected E0101 in stderr, got: {}",
+        stderr
+    );
 }

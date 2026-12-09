@@ -312,7 +312,9 @@ impl<'a> Lexer<'a> {
                     }
                     let ch = self.bump();
                     if ch == 0 {
-                        return Err("E0101: NUL byte is not allowed in source; use the \\0 escape".into());
+                        return Err(
+                            "E0101: NUL byte is not allowed in source; use the \\0 escape".into(),
+                        );
                     }
                     if ch == b'"' {
                         break;
