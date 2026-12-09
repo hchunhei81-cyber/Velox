@@ -164,6 +164,44 @@ fn find_after(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn explain(code: &str) {
+    let embedded = match code {
+        "E0100" => Some(include_str!("../docs/errors/E0100.md")),
+        "E0101" => Some(include_str!("../docs/errors/E0101.md")),
+        "E0102" => Some(include_str!("../docs/errors/E0102.md")),
+        "E0103" => Some(include_str!("../docs/errors/E0103.md")),
+        "E0104" => Some(include_str!("../docs/errors/E0104.md")),
+        "E0105" => Some(include_str!("../docs/errors/E0105.md")),
+        "E0106" => Some(include_str!("../docs/errors/E0106.md")),
+        "E0200" => Some(include_str!("../docs/errors/E0200.md")),
+        "E0202" => Some(include_str!("../docs/errors/E0202.md")),
+        "E0203" => Some(include_str!("../docs/errors/E0203.md")),
+        "E0204" => Some(include_str!("../docs/errors/E0204.md")),
+        "E0301" => Some(include_str!("../docs/errors/E0301.md")),
+        "E0308" => Some(include_str!("../docs/errors/E0308.md")),
+        "E0309" => Some(include_str!("../docs/errors/E0309.md")),
+        "E0310" => Some(include_str!("../docs/errors/E0310.md")),
+        "E0400" => Some(include_str!("../docs/errors/E0400.md")),
+        "E0401" => Some(include_str!("../docs/errors/E0401.md")),
+        "E0402" => Some(include_str!("../docs/errors/E0402.md")),
+        "E0403" => Some(include_str!("../docs/errors/E0403.md")),
+        "E0404" => Some(include_str!("../docs/errors/E0404.md")),
+        "E0405" => Some(include_str!("../docs/errors/E0405.md")),
+        "E0500" => Some(include_str!("../docs/errors/E0500.md")),
+        "E0501" => Some(include_str!("../docs/errors/E0501.md")),
+        "E0502" => Some(include_str!("../docs/errors/E0502.md")),
+        "E0503" => Some(include_str!("../docs/errors/E0503.md")),
+        "E0601" => Some(include_str!("../docs/errors/E0601.md")),
+        "E0602" => Some(include_str!("../docs/errors/E0602.md")),
+        "E0603" => Some(include_str!("../docs/errors/E0603.md")),
+        "E0604" => Some(include_str!("../docs/errors/E0604.md")),
+        "E0605" => Some(include_str!("../docs/errors/E0605.md")),
+        "E0606" => Some(include_str!("../docs/errors/E0606.md")),
+        _ => None,
+    };
+    if let Some(s) = embedded {
+        print!("{}", s);
+        return;
+    }
     let path = format!("docs/errors/{}.md", code);
     match fs::read_to_string(&path) {
         Ok(s) => print!("{}", s),

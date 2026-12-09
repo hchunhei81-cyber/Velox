@@ -45,6 +45,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn format_loc_err(file: &str, src: &str, span: Option<crate::lexer::Span>, msg: &str) -> String {
+    if let Some(sp) = span {
+        let off = sp.start.min(src.len());
+        let prefix = &src[..off];
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let col = prefix.rsplit('\n').next().map(|l| l.chars().count() + 1).unwrap_or(1);
+        format!("{}:{}:{}: {}", file, line, col, msg)
+    } else {
+        format!("{}: {}", file, msg)
+    }
+}
+
 // Merge declarations from multiple headers before type checking and codegen.
 // Identical declarations share one C symbol; incompatible ABI declarations fail.
 fn merge_extern_fn(functions: &mut Vec<FnDef>, candidate: FnDef) -> Result<(), String> {
@@ -104,12 +116,20 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     let mut vx_impls: Vec<ImplDef> = Vec::new();
     let mut vx_enums: Vec<EnumDef> = Vec::new();
     let mut python_imports = Vec::new();
+    let mut first_src: Option<(String, String)> = None;
     for f in &vx_files {
         let raw = fs::read_to_string(f)
             .map_err(|e| format!("E0200: cannot read `{}`: {}", f.display(), e))?;
         let stripped = strip_using(&raw);
-        let toks = crate::lexer::Lexer::new(&stripped).tokenize()?;
-        let mut prog = crate::parser::Parser::new(toks).program()?;
+        if first_src.is_none() {
+            first_src = Some((f.display().to_string(), stripped.clone()));
+        }
+        let toks = crate::lexer::Lexer::new(&stripped)
+            .tokenize_spanned()
+            .map_err(|e| format_loc_err(&f.display().to_string(), &stripped, Some(e.span), &e.message))?;
+        let mut prog = crate::parser::Parser::new_spanned(toks)
+            .program_with_span()
+            .map_err(|(m, sp)| format_loc_err(&f.display().to_string(), &stripped, Some(sp), &m))?;
         let origin = f.to_string_lossy().to_string();
         for fd in &mut prog.fns {
             fd.origin = origin.clone();
@@ -188,7 +208,12 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
             f.ret.clone(),
         )?;
     }
-    checker.check_program(&mut prog)?;
+    if let Err(msg) = checker.check_program(&mut prog) {
+        if let Some((ref fname, ref fsrc)) = first_src {
+            return Err(format_loc_err(fname, fsrc, checker.last_error_span(), &msg));
+        }
+        return Err(msg);
+    }
 
     // 4. Merge extern and user functions for code generation
     let mut all = extern_fns;
@@ -250,8 +275,12 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
     for f in &vx_files {
         let raw = fs::read_to_string(f).map_err(|e| format!("E0200: {}", e))?;
         let stripped = strip_using(&raw);
-        let toks = crate::lexer::Lexer::new(&stripped).tokenize()?;
-        let mut prog = crate::parser::Parser::new(toks).program()?;
+        let toks = crate::lexer::Lexer::new(&stripped)
+            .tokenize_spanned()
+            .map_err(|e| format_loc_err(&f.display().to_string(), &stripped, Some(e.span), &e.message))?;
+        let mut prog = crate::parser::Parser::new_spanned(toks)
+            .program_with_span()
+            .map_err(|(m, sp)| format_loc_err(&f.display().to_string(), &stripped, Some(sp), &m))?;
         let origin = f.to_string_lossy().to_string();
         for fd in &mut prog.fns {
             fd.origin = origin.clone();

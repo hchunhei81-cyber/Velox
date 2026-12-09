@@ -171,7 +171,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                 }
                 if !closed {
-                    return Err("unterminated block comment".into());
+                    return Err("E0101: unterminated block comment".into());
                 }
                 continue;
             }
@@ -188,7 +188,7 @@ impl<'a> Lexer<'a> {
             }
             let token_start = self.pos;
             if c == 0 {
-                return Err("NUL byte is not allowed in source".into());
+                return Err("E0101: NUL byte is not allowed in source".into());
             }
 
             if c.is_ascii_alphabetic() || c == b'_' {
@@ -267,7 +267,7 @@ impl<'a> Lexer<'a> {
                         self.bump();
                     }
                     if !self.peek().is_ascii_digit() {
-                        return Err("malformed exponent: expected a digit".into());
+                        return Err("E0102: malformed exponent: expected a digit".into());
                     }
                     while self.peek().is_ascii_digit() {
                         self.bump();
@@ -278,7 +278,7 @@ impl<'a> Lexer<'a> {
                     let f: f64 = std::str::from_utf8(&self.src[start..self.pos])
                         .unwrap()
                         .parse()
-                        .map_err(|e| format!("bad float: {}", e))?;
+                        .map_err(|e| format!("E0102: bad float: {}", e))?;
                     out.push(SpannedToken {
                         kind: Tok::Float(f),
                         span: Span {
@@ -292,7 +292,7 @@ impl<'a> Lexer<'a> {
                 let n: i64 = std::str::from_utf8(&self.src[start..self.pos])
                     .unwrap()
                     .parse()
-                    .map_err(|e| format!("bad int: {}", e))?;
+                    .map_err(|e| format!("E0102: bad int: {}", e))?;
                 out.push(SpannedToken {
                     kind: Tok::Int(n),
                     span: Span {
@@ -308,18 +308,18 @@ impl<'a> Lexer<'a> {
                 let mut s = String::new();
                 loop {
                     if self.pos >= self.src.len() {
-                        return Err("unterminated string".into());
+                        return Err("E0101: unterminated string".into());
                     }
                     let ch = self.bump();
                     if ch == 0 {
-                        return Err("NUL byte is not allowed in source; use the \\0 escape".into());
+                        return Err("E0101: NUL byte is not allowed in source; use the \\0 escape".into());
                     }
                     if ch == b'"' {
                         break;
                     }
                     if ch == b'\\' {
                         if self.pos >= self.src.len() {
-                            return Err("unterminated escape sequence".into());
+                            return Err("E0101: unterminated escape sequence".into());
                         }
                         let e = self.bump();
                         s.push(match e {
@@ -329,13 +329,13 @@ impl<'a> Lexer<'a> {
                             b'0' => '\0',
                             b'\\' => '\\',
                             b'"' => '"',
-                            _ => return Err(format!("bad escape \\{}", e as char)),
+                            _ => return Err(format!("E0102: bad escape \\{}", e as char)),
                         });
                     } else {
                         // bump() has consumed the first byte; decode from the start of the character.
                         let start = self.pos - 1;
                         let rest = std::str::from_utf8(&self.src[start..])
-                            .map_err(|e| format!("invalid UTF-8 in string: {}", e))?;
+                            .map_err(|e| format!("E0102: invalid UTF-8 in string: {}", e))?;
                         let unicode_ch = rest
                             .chars()
                             .next()
@@ -374,7 +374,7 @@ impl<'a> Lexer<'a> {
                 }
                 b'\'' => {
                     if !(self.peek().is_ascii_alphabetic() || self.peek() == b'_') {
-                        return Err("expected label identifier after `'`".into());
+                        return Err("E0102: expected label identifier after `'`".into());
                     }
                     let start = self.pos;
                     while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
@@ -512,7 +512,7 @@ impl<'a> Lexer<'a> {
                         Tok::Dot
                     }
                 }
-                _ => return Err(format!("unexpected char '{}'", c as char)),
+                _ => return Err(format!("E0102: unexpected char '{}'", c as char)),
             };
             out.push(SpannedToken {
                 kind: t,

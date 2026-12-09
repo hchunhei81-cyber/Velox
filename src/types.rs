@@ -1945,9 +1945,15 @@ impl Checker {
                 }
                 let mut child = env.clone();
                 self.loop_depth.set(self.loop_depth.get() + 1);
+                self.loop_stack.borrow_mut().push(LoopFrame {
+                    label: None,
+                    is_loop_expr: false,
+                    break_ty: None,
+                });
                 for st in body {
                     self.check_stmt(st, &mut child, ret, origin, false)?;
                 }
+                self.loop_stack.borrow_mut().pop();
                 self.loop_depth.set(self.loop_depth.get() - 1);
                 Ok(false)
             }
@@ -1958,9 +1964,15 @@ impl Checker {
                 }
                 let mut child = env.clone();
                 self.loop_depth.set(self.loop_depth.get() + 1);
+                self.loop_stack.borrow_mut().push(LoopFrame {
+                    label: None,
+                    is_loop_expr: false,
+                    break_ty: None,
+                });
                 for st in body {
                     self.check_stmt(st, &mut child, ret, origin, false)?;
                 }
+                self.loop_stack.borrow_mut().pop();
                 self.loop_depth.set(self.loop_depth.get() - 1);
                 Ok(false)
             }
@@ -3064,6 +3076,16 @@ impl Checker {
                         _ => Err("E0308: comparison operands must have the same numeric type".into()),
                     },
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                        let rhs_inner = match &**r {
+                            Expr::Located(inner, _) => &**inner,
+                            other => other,
+                        };
+                        if matches!(op, BinOp::Div | BinOp::Mod)
+                            && matches!(rhs_inner, Expr::Int(0))
+                        {
+                            self.mark_error_span(expr_span(r));
+                            return Err("E0310: division or modulo by zero".into());
+                        }
                         match (a, b) {
                             (Ty::I64, Ty::I64) => Ok(Ty::I64),
                             (Ty::F64, Ty::F64) if !matches!(op, BinOp::Mod) => Ok(Ty::F64),
@@ -3418,7 +3440,7 @@ impl Checker {
                 ) {
                     if args.len() != 1 || args[0].name.is_some() || args[0].spread {
                         return Err(format!(
-                            "E0308: `{}` expects 1 positional numeric argument",
+                            "E0402: `{}` expects 1 positional numeric argument",
                             n
                         ));
                     }
@@ -3437,7 +3459,7 @@ impl Checker {
                 }
                 if n == "pow" {
                     if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
-                        return Err("E0308: `pow` expects 2 positional numeric arguments".into());
+                        return Err("E0402: `pow` expects 2 positional numeric arguments".into());
                     }
                     for a in args.iter_mut() {
                         let at = self.check_expr_expected(
@@ -3658,6 +3680,25 @@ impl Checker {
                         self.mark_error_span(expr_span(&args[0].value));
                         return Err("E0308: `format` first argument must be str".into());
                     }
+                    let fmt_lit = match &args[0].value {
+                        Expr::Str(s) => Some(s.as_str()),
+                        Expr::Located(inner, _) => match &**inner {
+                            Expr::Str(s) => Some(s.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(fmt_s) = fmt_lit {
+                        let expected_args = fmt_s.matches("{}").count();
+                        let actual_args = args.len() - 1;
+                        if expected_args != actual_args {
+                            self.mark_error_span(expr_span(&args[0].value));
+                            return Err(format!(
+                                "E0402: `format` expects {} argument(s) for `{{}}` placeholders, got {}",
+                                expected_args, actual_args
+                            ));
+                        }
+                    }
                     for a in args.iter_mut().skip(1) {
                         let at =
                             self.check_expr_expected(&mut a.value, env, origin, None, fn_ret)?;
@@ -3681,7 +3722,7 @@ impl Checker {
                 if n == "map_set" {
                     if args.len() != 3 || args.iter().any(|a| a.name.is_some() || a.spread) {
                         return Err(
-                            "E0308: `map_set` expects 3 positional arguments (map, key, value)"
+                            "E0402: `map_set` expects 3 positional arguments (map, key, value)"
                                 .into(),
                         );
                     }
@@ -3720,7 +3761,7 @@ impl Checker {
                 if n == "map_get" {
                     if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
                         return Err(
-                            "E0308: `map_get` expects 2 positional arguments (map, key)".into()
+                            "E0402: `map_get` expects 2 positional arguments (map, key)".into()
                         );
                     }
                     if self.check_expr_expected(

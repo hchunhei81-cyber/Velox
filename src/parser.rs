@@ -91,7 +91,7 @@ impl Parser {
             Ok(())
         } else {
             self.error_span = Some(self.current_span());
-            Err(format!("expected {:?}, got {:?}", t, self.peek()))
+            Err(format!("E0103: expected `{}`, got `{}`", tok_desc(t), tok_desc(self.peek())))
         }
     }
     fn ident(&mut self) -> Result<String, String> {
@@ -1955,7 +1955,7 @@ impl Parser {
             }
             t => {
                 self.error_span = self.last_span;
-                Err(format!("unexpected token {:?}", t))
+                Err(format!("E0103: unexpected token `{}`", tok_desc(&t)))
             }
         }
     }
@@ -1965,6 +1965,28 @@ fn strip_located_expr(expr: Expr) -> Expr {
     match expr {
         Expr::Located(inner, _) => strip_located_expr(*inner),
         other => other,
+    }
+}
+
+fn tok_desc(t: &Tok) -> String {
+    match t {
+        Tok::Semi => ";".into(),
+        Tok::Colon => ":".into(),
+        Tok::Comma => ",".into(),
+        Tok::Dot => ".".into(),
+        Tok::LParen => "(".into(),
+        Tok::RParen => ")".into(),
+        Tok::LBrace => "{".into(),
+        Tok::RBrace => "}".into(),
+        Tok::LBracket => "[".into(),
+        Tok::RBracket => "]".into(),
+        Tok::Eq => "=".into(),
+        Tok::Bang => "!".into(),
+        Tok::Arrow => "->".into(),
+        Tok::FatArrow => "=>".into(),
+        Tok::Eof => "EOF".into(),
+        Tok::Ident(s) => format!("identifier `{}`", s),
+        other => format!("{:?}", other),
     }
 }
 

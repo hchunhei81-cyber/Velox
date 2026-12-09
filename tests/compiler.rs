@@ -2753,3 +2753,65 @@ fn test_p1_5_custom_keywords_and_foreign_blocks() {
     let err = Case::new("fn main() -> void { repeat \"bad\" { } }").compile();
     assert!(!err.status.success() && String::from_utf8_lossy(&err.stderr).contains("E0308"));
 }
+
+#[test]
+fn test_e1_structured_error_codes() {
+    let div0 = Case::new("fn main() -> void { let x = 10 / 0; }").compile();
+    assert!(!div0.status.success() && String::from_utf8_lossy(&div0.stderr).contains("E0310"));
+
+    let mod0 = Case::new("fn main() -> void { let x = 10 % 0; }").compile();
+    assert!(!mod0.status.success() && String::from_utf8_lossy(&mod0.stderr).contains("E0310"));
+
+    let bad_esc = Case::new("fn main() -> void { let s = \"\\q\"; }").compile();
+    assert!(!bad_esc.status.success() && String::from_utf8_lossy(&bad_esc.stderr).contains("E0102"));
+
+    let unterm = Case::new("fn main() -> void { let s = \"abc; }").compile();
+    assert!(!unterm.status.success() && String::from_utf8_lossy(&unterm.stderr).contains("E0101"));
+}
+
+#[test]
+fn test_format_placeholder_arity_and_explain_docs() {
+    let fmt_err = Case::new("fn main() -> void { let s = format(\"hi {} {}\", 1); }").compile();
+    assert!(!fmt_err.status.success() && String::from_utf8_lossy(&fmt_err.stderr).contains("E0402"));
+
+    assert!(std::path::Path::new("docs/errors/E0308.md").exists());
+    assert!(std::path::Path::new("docs/errors/E0310.md").exists());
+}
+
+#[test]
+fn test_until_and_repeat_break_continue_regression() {
+    let out = Case::new(
+        r#"
+        fn main() -> void {
+            let mut sum = 0;
+            let mut i = 0;
+            until i >= 10 {
+                i += 1;
+                if i == 2 {
+                    continue;
+                }
+                if i == 4 {
+                    break;
+                }
+                sum += i;
+            }
+            repeat 5 {
+                sum += 10;
+                break;
+            }
+            println(sum);
+        }
+        "#,
+    )
+    .compile_and_run();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "14\n");
+}
+
+#[test]
+fn test_cli_error_includes_file_line_and_col() {
+    let err = Case::new("fn main() -> void {\n    let x = \"unterminated;\n}").compile();
+    let stderr = String::from_utf8_lossy(&err.stderr);
+    assert!(!err.status.success());
+    assert!(stderr.contains(":2:"), "expected line number in stderr, got: {}", stderr);
+    assert!(stderr.contains("E0101"), "expected E0101 in stderr, got: {}", stderr);
+}
