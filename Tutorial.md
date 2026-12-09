@@ -6,10 +6,10 @@
 
 ## 1. Getting Started & Compilation Model
 
-Every executable Velox program must define an entry point function named `main` with the exact signature `fn main() -> void`.
+Every executable Velox program must define an entry point function named `main` with the exact signature `fn main()`.
 
 ```velox
-fn main() -> void {
+fn main() {
     println("Hello, Velox!");
 }
 ```

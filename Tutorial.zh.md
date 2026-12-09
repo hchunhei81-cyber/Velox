@@ -6,10 +6,10 @@
 
 ## 1. 快速开始与编译模型
 
-每个可执行的 Velox 程序都必须包含一个名为 `main` 的入口函数，且签名必须为 `fn main() -> void`：
+每个可执行的 Velox 程序都必须包含一个名为 `main` 的入口函数，且签名必须为 `fn main()`：
 
 ```velox
-fn main() -> void {
+fn main() {
     println("Hello, Velox!");
 }
 ```
