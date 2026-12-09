@@ -191,6 +191,7 @@ pub fn tokenize(source: str) -> i64 {
                                 else if c == 44 { kind = 24; }
                                 else if c == 59 { kind = 25; }
                                 else if c == 58 { kind = 26; }
+                                else if c == 63 { kind = 45; }
                                 else if c == 43 { kind = 30; }
                                 else if c == 42 { kind = 32; }
                                 else if c == 47 { kind = 33; }

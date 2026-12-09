@@ -139,6 +139,15 @@ fn tc_expr(state: i64, source: str, node: i64, vars: i64) -> i64 {
         return -1;
     }
 
+    if kind == 33 {
+        let cond_ty: i64 = tc_expr(state, source, a, vars);
+        if cond_ty != 3 { return -1; }
+        let yes_ty: i64 = tc_expr(state, source, b, vars);
+        let no_ty: i64 = tc_expr(state, source, c, vars);
+        if yes_ty < 0 || no_ty < 0 || yes_ty != no_ty { return -1; }
+        return yes_ty;
+    }
+
     if kind == 27 {
         let left: i64 = tc_expr(state, source,b,vars);
         let mut right: i64 = tc_expr(state, source,c,vars);

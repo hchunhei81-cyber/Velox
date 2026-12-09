@@ -93,6 +93,9 @@ fn cg_infer_type(source: str, nodes: i64, node: i64,
         return cg_infer_type(source,nodes,cg_node(nodes,node,3),params,body);
     }
     if kind == 26 { return "bool"; }
+    if kind == 33 {
+        return cg_infer_type(source, nodes, cg_node(nodes, node, 4), params, body);
+    }
     if kind == 27 {
         let op: i64 = cg_node(nodes,node,3);
         if op >= 36 && op <= 44 { return "bool"; }
@@ -257,6 +260,12 @@ fn cg_expr(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
     if kind == 26 {
         return str_concat("(!", str_concat(
             cg_expr(source, nodes, cg_node(nodes, node, 3), params, body), ")"));
+    }
+    if kind == 33 {
+        let cond: str = cg_expr(source, nodes, cg_node(nodes, node, 3), params, body);
+        let yes: str = cg_expr(source, nodes, cg_node(nodes, node, 4), params, body);
+        let no: str = cg_expr(source, nodes, cg_node(nodes, node, 5), params, body);
+        return str_concat("(", str_concat(cond, str_concat(" ? ", str_concat(yes, str_concat(" : ", str_concat(no, ")"))))));
     }
     if kind == 27 {
         let op: str = cg_operator(cg_node(nodes, node, 3));

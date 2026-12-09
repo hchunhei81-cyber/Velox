@@ -13,7 +13,7 @@
 // Expression kinds:
 // 20 Integer, 21 Float, 22 String, 23 Boolean,
 // 24 Variable, 25 Negate, 26 Not, 27 Binary,
-// 28 Call, 29 Field, 30 StructInit, 31 NamedArgument
+// 28 Call, 29 Field, 30 StructInit, 31 NamedArgument, 33 Ternary
 //
 // Type kind: 32
 // Root kind: 100

@@ -357,6 +357,17 @@ The roadmap is intentionally conservative; checked-off items describe implemente
 - [x] CPython embedding for supported imported-module calls
 - [ ] Self-hosting compiler
 
+### 50-Project Roadmap
+See [`docs/projects_50.md`](docs/projects_50.md) for the 50 independent Velox development projects and their acceptance criteria (implementation, positive tests, negative tests, regression tests, documentation, and Stage 1 self-host verification).
+
+Completed highlights:
+- **01 — Ternary Expression (`cond ? then_expr : else_expr`)**: right-associative conditional expression requiring a `bool` condition and matching branch types, supported in both Stage 0 (`veloxc`) and Stage 1 (`selfhost`).
+- **02–03 — Multi-return & Tuple Destructuring**: functions returning `(T1, T2, ...)` and `let (a, b) = pair()` destructuring with mutability and type annotations.
+- **04–05 — Match Guards & Range Expressions**: `match x { n if n > 0 => ..., _ => ... }` with variable binding + boolean guards, and first-class `1..10` / `1..=10` `Range` values (`.len()`, `.contains()`, `.start()`, `.end()`, `for` / `parallel for`, inclusive slicing).
+- **06–08 — Spread, Named Arguments & Default Parameters**: `...list` in list literals and calls, `fn_call(arg: val)` named arguments, and default parameters referencing earlier parameters (`fn f(a: i64, b: i64 = a * 2)`).
+- **09–10 — Optional Chaining & Null Coalescing**: `T?` optional types, `null` literal, `user?.field` optional chaining, and `value ?? fallback` null coalescing.
+- **11–20 — Typed & Heterogeneous Lists + List Methods**: `[f64]`, `[bool]`, `[str]`, `[any]` (`[10, "Velox", true]`), `.remove(index)`, `.clear()`, `.sort()`, `.reverse()`, `.insert(index, value)`, and `items[start..end]` / `items[start..=end]` slicing on a shared list runtime.
+
 ### Future compiler and language work
 - [ ] Namespaced module/package system
 - [ ] Ownership and borrowing model

@@ -182,6 +182,29 @@ fn main() {
 }
 VX
 
+cat > "$WORK/ternary.vx" <<'VX'
+fn abs_i64(x: i64) -> i64 {
+    return x > 0 ? x : -x;
+}
+fn main() {
+    println(abs_i64(-7));
+    println(false ? 1 : true ? 2 : 3);
+    println(true ? "yes" : "no");
+}
+VX
+
+cat > "$WORK/ternary-bad-cond.vx" <<'VX'
+fn main() {
+    let x: i64 = 1 ? 2 : 3;
+}
+VX
+
+cat > "$WORK/ternary-bad-branch.vx" <<'VX'
+fn main() {
+    let x: i64 = true ? 2 : "bad";
+}
+VX
+
 cat > "$HARNESS" <<VX
 using "lexer.vx";
 using "ast.vx";
@@ -195,6 +218,24 @@ fn main() {
         println("SINGLE PASS");
     } else {
         println("SINGLE FAIL");
+    }
+
+    if compile_file("$WORK/ternary.vx", "$WORK/ternary") {
+        println("TERNARY PASS");
+    } else {
+        println("TERNARY FAIL");
+    }
+
+    if compile_file("$WORK/ternary-bad-cond.vx", "$WORK/ternary-bad-cond") {
+        println("TERNARY BAD COND FAIL");
+    } else {
+        println("TERNARY BAD COND REJECT");
+    }
+
+    if compile_file("$WORK/ternary-bad-branch.vx", "$WORK/ternary-bad-branch") {
+        println("TERNARY BAD BRANCH FAIL");
+    } else {
+        println("TERNARY BAD BRANCH REJECT");
     }
 
     if compile_file("$WORK/duplicate.vx", "$WORK/duplicate") {
@@ -374,6 +415,19 @@ if [ "$output" != "$expected" ]; then
     exit 1
 fi
 echo "SCIENTIFIC NOTATION EXECUTION PASS"
+
+grep -q "TERNARY PASS" "$WORK/result.log"
+grep -q "TERNARY BAD COND REJECT" "$WORK/result.log"
+grep -q "TERNARY BAD BRANCH REJECT" "$WORK/result.log"
+clang -std=c11 -O2 "$WORK/ternary.c" -o "$WORK/ternary"
+output=$("$WORK/ternary")
+expected=$(printf '7\n2\nyes')
+if [ "$output" != "$expected" ]; then
+    echo "TERNARY OUTPUT MISMATCH"
+    printf 'Expected:\n%s\nActual:\n%s\n' "$expected" "$output"
+    exit 1
+fi
+echo "TERNARY EXECUTION PASS"
 
 grep -q "NOT EQUAL COMPILE PASS" "$WORK/result.log"
 clang -std=c11 -O2 "$WORK/not-equal.c" -o "$WORK/not-equal"

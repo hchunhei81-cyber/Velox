@@ -388,7 +388,20 @@ fn p_parse_statement(state: i64) -> i64 {
 }
 
 fn p_parse_expression(state: i64) -> i64 {
-    return p_parse_or(state);
+    let cond: i64 = p_parse_or(state);
+    if cond < 0 { return -1; }
+    if p_kind(state) != 45 { return cond; }
+    p_advance(state);
+    let yes: i64 = p_parse_expression(state);
+    if yes < 0 { return -1; }
+    if p_expect(state, 26) == false { return -1; }
+    let no: i64 = p_parse_expression(state);
+    if no < 0 { return -1; }
+    let nodes: i64 = list_i64_get(state, 2);
+    return p_node(state, 33,
+                  list_i64_get(nodes, cond * 8 + 1),
+                  list_i64_get(nodes, no * 8 + 2),
+                  cond, yes, no, -1);
 }
 
 fn p_parse_or(state: i64) -> i64 {

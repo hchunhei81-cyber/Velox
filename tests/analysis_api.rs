@@ -230,3 +230,15 @@ fn analysis_api_points_to_return_inside_parallel_for() {
         "fn main() -> void {\n    parallel for i in 0..10 {\n        return i;\n    }\n}\n";
     assert_diagnostic_span(source, "i", 3);
 }
+
+#[test]
+fn analysis_api_points_to_non_bool_ternary_condition() {
+    let source = "fn main() -> void {\n    let x: i64 = 1 ? 2 : 3;\n}\n";
+    assert_diagnostic_span(source, "1", 2);
+}
+
+#[test]
+fn analysis_api_points_to_mismatched_ternary_branch() {
+    let source = "fn main() -> void {\n    let x: i64 = true ? 2 : \"bad\";\n}\n";
+    assert_diagnostic_span(source, "\"bad\"", 2);
+}

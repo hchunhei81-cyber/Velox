@@ -619,6 +619,8 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Arrow
             | Tok::FatArrow
             | Tok::DotDot
+            | Tok::DotDotEq
+            | Tok::Ellipsis
             | Tok::PlusPlus
             | Tok::PlusEq
             | Tok::MinusMinus
@@ -627,6 +629,8 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::SlashEq
             | Tok::Caret
             | Tok::Question
+            | Tok::QuestionDot
+            | Tok::QuestionQuestion
             | Tok::Shl
             | Tok::Shr
             | Tok::Amp

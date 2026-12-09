@@ -1190,3 +1190,968 @@ fn main() -> void {
     assert!(run.status.success(), "runtime failed: {}", stderr(&run));
     assert_eq!(stdout(&run), "true\ntrue\ntrue\ntrue\n");
 }
+
+#[test]
+fn ternary_expression_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+struct Pair {
+    a: i64,
+    b: i64,
+}
+
+fn abs_i64(x: i64) -> i64 {
+    return x > 0 ? x : -x;
+}
+
+fn main() -> void {
+    println(abs_i64(7));
+    println(abs_i64(-9));
+    println(abs_i64(0));
+
+    let nested: i64 = false ? 1 : true ? 2 : 3;
+    println(nested);
+
+    let f: f64 = 1.5 < 2.5 ? 4.5 : 9.5;
+    println(f);
+
+    let b: bool = 10 == 10 ? true : false;
+    println(b);
+
+    let s: str = false ? "no" : "yes";
+    println(s);
+
+    let p: Pair = true ? Pair { a: 10, b: 20 } : Pair { a: 1, b: 2 };
+    println(p.a + p.b);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "7\n9\n0\n2\n4.5\ntrue\nyes\n30\n");
+}
+
+#[test]
+fn ternary_expression_rejects_invalid_inputs() {
+    let non_bool = Case::new(
+        r#"
+fn main() -> void {
+    let x: i64 = 1 ? 2 : 3;
+    println(x);
+}
+"#,
+    )
+    .compile();
+    assert!(!non_bool.status.success());
+    assert!(stderr(&non_bool).contains("ternary condition must be bool"));
+
+    let mismatch = Case::new(
+        r#"
+fn main() -> void {
+    let x: i64 = true ? 2 : "bad";
+    println(x);
+}
+"#,
+    )
+    .compile();
+    assert!(!mismatch.status.success());
+    assert!(stderr(&mismatch).contains("ternary branches must have the same type"));
+
+    let missing_colon = Case::new(
+        r#"
+fn main() -> void {
+    let x: i64 = true ? 2;
+    println(x);
+}
+"#,
+    )
+    .compile();
+    assert!(!missing_colon.status.success());
+}
+
+#[test]
+fn ternary_expression_precedence_regression() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    let a: i64 = 1;
+    let b: i64 = 2;
+    let r1: i64 = a == 1 || b == 99 ? a + 10 : b + 20;
+    let r2: i64 = a == 99 && b == 2 ? 100 : 200;
+    let r3: i64 = 1 + (true ? 2 : 3) * 4;
+    println(r1);
+    println(r2);
+    println(r3);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "11\n200\n9\n");
+}
+
+#[test]
+fn multi_return_and_tuple_destructuring_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn div_rem(a: i64, b: i64) -> (i64, i64) {
+    return (a / b, a % b);
+}
+
+fn describe(n: i64) -> (i64, str, bool, Point) {
+    return (n * 2, n > 0 ? "pos" : "nonpos", n > 0, Point { x: n, y: n + 1 });
+}
+
+fn nested_pair() -> ((i64, f64), str) {
+    return ((42, 3.5), "ok");
+}
+
+fn main() -> void {
+    let (q, r) = div_rem(17, 5);
+    println(q);
+    println(r);
+
+    let (mut doubled, label, flag, pt): (i64, str, bool, Point) = describe(3);
+    doubled = doubled + 1;
+    println(doubled);
+    println(label);
+    println(flag);
+    println(pt.x + pt.y);
+
+    let (inner, tag) = nested_pair();
+    let (num, flt) = inner;
+    println(num);
+    println(flt);
+    println(tag);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "3\n2\n7\npos\ntrue\n7\n42\n3.5\nok\n");
+}
+
+#[test]
+fn multi_return_and_tuple_destructuring_reject_invalid_inputs() {
+    let arity_mismatch = Case::new(
+        r#"
+fn pair() -> (i64, i64) {
+    return (1, 2);
+}
+fn main() -> void {
+    let (a, b, c) = pair();
+    println(a);
+}
+"#,
+    )
+    .compile();
+    assert!(!arity_mismatch.status.success());
+    assert!(stderr(&arity_mismatch).contains("arity mismatch"));
+
+    let non_tuple_init = Case::new(
+        r#"
+fn main() -> void {
+    let (a, b) = 42;
+    println(a);
+}
+"#,
+    )
+    .compile();
+    assert!(!non_tuple_init.status.success());
+    assert!(stderr(&non_tuple_init).contains("requires a tuple initializer"));
+
+    let type_mismatch = Case::new(
+        r#"
+fn pair() -> (i64, str) {
+    return (1, "ok");
+}
+fn main() -> void {
+    let (a, b): (i64, bool) = pair();
+    println(a);
+}
+"#,
+    )
+    .compile();
+    assert!(!type_mismatch.status.success());
+
+    let immutable_binding = Case::new(
+        r#"
+fn pair() -> (i64, i64) {
+    return (1, 2);
+}
+fn main() -> void {
+    let (a, b) = pair();
+    a = 10;
+}
+"#,
+    )
+    .compile();
+    assert!(!immutable_binding.status.success());
+    assert!(stderr(&immutable_binding).contains("immutable"));
+
+    let duplicate_binding = Case::new(
+        r#"
+fn pair() -> (i64, i64) {
+    return (1, 2);
+}
+fn main() -> void {
+    let (a, a) = pair();
+    println(a);
+}
+"#,
+    )
+    .compile();
+    assert!(!duplicate_binding.status.success());
+    assert!(stderr(&duplicate_binding).contains("declared more than once"));
+}
+
+#[test]
+fn tuple_return_inside_ternary_regression() {
+    let case = Case::new(
+        r#"
+fn choose(flag: bool) -> (i64, str) {
+    return flag ? (10, "yes") : (20, "no");
+}
+fn main() -> void {
+    let (n, s) = choose(false);
+    println(n);
+    println(s);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "20\nno\n");
+}
+
+#[test]
+fn match_guards_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+fn classify(x: i64) -> str {
+    return match x {
+        0 => "zero",
+        n if n > 100 => "huge",
+        n if n > 0 && n % 2 == 0 => "pos_even",
+        n if n > 0 => "pos_odd",
+        -1 => "minus_one",
+        _ => "negative",
+    };
+}
+
+fn main() -> void {
+    println(classify(0));
+    println(classify(150));
+    println(classify(8));
+    println(classify(7));
+    println(classify(-1));
+    println(classify(-42));
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(
+        stdout(&run),
+        "zero\nhuge\npos_even\npos_odd\nminus_one\nnegative\n"
+    );
+}
+
+#[test]
+fn match_guards_reject_invalid_inputs() {
+    let non_bool_guard = Case::new(
+        r#"
+fn main() -> void {
+    let r: i64 = match 5 {
+        n if n + 1 => 10,
+        _ => 0,
+    };
+    println(r);
+}
+"#,
+    )
+    .compile();
+    assert!(!non_bool_guard.status.success());
+    assert!(stderr(&non_bool_guard).contains("match guard must have type bool"));
+
+    let missing_catchall = Case::new(
+        r#"
+fn main() -> void {
+    let r: i64 = match 5 {
+        n if n > 0 => 10,
+    };
+    println(r);
+}
+"#,
+    )
+    .compile();
+    assert!(!missing_catchall.status.success());
+    assert!(stderr(&missing_catchall).contains("unguarded"));
+}
+
+#[test]
+fn range_expressions_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    let mut sum1: i64 = 0;
+    for i in 1..5 {
+        sum1 += i;
+    }
+    println(sum1);
+
+    let mut sum2: i64 = 0;
+    for i in 1..=5 {
+        sum2 += i;
+    }
+    println(sum2);
+
+    let r: Range = 10..=15;
+    println(r.len());
+    println(r.contains(10));
+    println(r.contains(15));
+    println(r.contains(16));
+    println(r.start());
+    println(r.end());
+
+    let mut sum3: i64 = 0;
+    for x in r {
+        sum3 += x;
+    }
+    println(sum3);
+
+    let s: str = "Velox";
+    println(s[1..=3]);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "10\n15\n6\ntrue\ntrue\nfalse\n10\n15\n75\nelo\n");
+}
+
+#[test]
+fn range_expressions_reject_invalid_inputs() {
+    let bad_start = Case::new(
+        r#"
+fn main() -> void {
+    let r: Range = true..=10;
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_start.status.success());
+    assert!(stderr(&bad_start).contains("range start must have type i64"));
+
+    let bad_end = Case::new(
+        r#"
+fn main() -> void {
+    let r: Range = 1.."10";
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_end.status.success());
+    assert!(stderr(&bad_end).contains("range end must have type i64"));
+}
+
+#[test]
+fn nested_match_and_inclusive_parallel_for_regression() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    let x: i64 = match 2 {
+        n if n > 0 => match n {
+            2 => 42,
+            _ => 0,
+        },
+        _ => -1,
+    };
+    println(x);
+
+    let mut total: i64 = 0;
+    parallel for i in 1..=10 {
+        total = total + i;
+    }
+    println(total);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "42\n55\n");
+}
+
+#[test]
+fn spread_operator_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+fn sum3(a: i64, b: i64, c: i64) -> i64 {
+    return a + b + c;
+}
+
+fn main() -> void {
+    let a: [i64] = [1, 2];
+    let b: [i64] = [4, 5];
+    let combined: [i64] = [...a, 3, ...b];
+    println(combined.len());
+    println(combined[0] + combined[2] + combined[4]);
+
+    let args: [i64] = [10, 20, 30];
+    println(sum3(...args));
+    println(sum3(100, ...a));
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "5\n9\n60\n103\n");
+}
+
+#[test]
+fn spread_operator_rejects_invalid_inputs() {
+    let bad_array_spread = Case::new(
+        r#"
+fn main() -> void {
+    let arr: [i64] = [...42];
+    println(arr.len());
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_array_spread.status.success());
+    assert!(stderr(&bad_array_spread).contains("must be a list"));
+
+    let bad_call_spread = Case::new(
+        r#"
+fn f(a: i64, b: str) -> void {
+    println(b);
+}
+fn main() -> void {
+    let items: [i64] = [1, 2];
+    f(...items);
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_call_spread.status.success());
+    assert!(stderr(&bad_call_spread).contains("cannot bind"));
+
+    let runtime_len_mismatch = Case::new(
+        r#"
+fn sum2(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+fn main() -> void {
+    let items: [i64] = [1, 2, 3];
+    println(sum2(...items));
+}
+"#,
+    );
+    let build = runtime_len_mismatch.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+    let run = runtime_len_mismatch.run();
+    assert!(!run.status.success());
+    assert!(stderr(&run).contains("spread argument length mismatch"));
+}
+
+#[test]
+fn named_arguments_and_default_params_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+fn greet(name: str, prefix: str = "Hello") -> str {
+    return str_concat(prefix, str_concat(" ", name));
+}
+
+fn rect_area(width: i64, height: i64 = width, scale: i64 = height + 1) -> i64 {
+    return width * height * scale;
+}
+
+fn main() -> void {
+    println(greet(name: "Velox"));
+    println(greet(prefix: "Hi", name: "World"));
+    println(rect_area(3));
+    println(rect_area(3, 4));
+    println(rect_area(width: 2, scale: 5));
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "Hello Velox\nHi World\n36\n60\n20\n");
+}
+
+#[test]
+fn named_arguments_and_default_params_reject_invalid_inputs() {
+    let unknown_name = Case::new(
+        r#"
+fn greet(name: str) -> void { println(name); }
+fn main() -> void { greet(who: "Velox"); }
+"#,
+    )
+    .compile();
+    assert!(!unknown_name.status.success());
+    assert!(stderr(&unknown_name).contains("unknown parameter"));
+
+    let pos_after_named = Case::new(
+        r#"
+fn add(a: i64, b: i64) -> i64 { return a + b; }
+fn main() -> void { println(add(a: 1, 2)); }
+"#,
+    )
+    .compile();
+    assert!(!pos_after_named.status.success());
+    assert!(stderr(&pos_after_named).contains("positional argument cannot follow named argument"));
+
+    let duplicate_named = Case::new(
+        r#"
+fn add(a: i64, b: i64) -> i64 { return a + b; }
+fn main() -> void { println(add(1, a: 2)); }
+"#,
+    )
+    .compile();
+    assert!(!duplicate_named.status.success());
+    assert!(stderr(&duplicate_named).contains("specified more than once"));
+
+    let non_default_after_default = Case::new(
+        r#"
+fn bad(a: i64 = 1, b: i64) -> i64 { return a + b; }
+fn main() -> void { println(bad(1, 2)); }
+"#,
+    )
+    .compile();
+    assert!(!non_default_after_default.status.success());
+    assert!(stderr(&non_default_after_default).contains("cannot follow a default parameter"));
+
+    let forward_ref_default = Case::new(
+        r#"
+fn bad(a: i64 = b, b: i64 = 1) -> i64 { return a + b; }
+fn main() -> void { println(bad()); }
+"#,
+    )
+    .compile();
+    assert!(!forward_ref_default.status.success());
+}
+
+#[test]
+fn named_args_no_shadowing_regression() {
+    let case = Case::new(
+        r#"
+fn calc(x: i64, y: i64 = x * 10) -> i64 {
+    return x + y;
+}
+fn main() -> void {
+    let x: i64 = 5;
+    println(calc(y: x + 2, x: 3));
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "10\n");
+}
+
+#[test]
+fn optional_chaining_and_null_coalescing_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+struct Profile {
+    nick: str,
+    age: i64,
+}
+
+struct User {
+    name: str,
+    profile: Profile?,
+}
+
+fn find_user(found: bool) -> User? {
+    if found {
+        return User {
+            name: "Velox",
+            profile: Profile { nick: "vx", age: 3 },
+        };
+    }
+    return null;
+}
+
+fn main() -> void {
+    let u1: User? = find_user(true);
+    let u2: User? = find_user(false);
+
+    println(u1?.name ?? "anon");
+    println(u2?.name ?? "anon");
+    println(u1?.profile?.nick ?? "no_nick");
+    println(u2?.profile?.nick ?? "no_nick");
+    println(u1?.profile?.age ?? -1);
+    println(u2?.profile?.age ?? -1);
+
+    let a: i64? = null;
+    let b: i64? = 42;
+    println(a ?? b ?? 99);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "Velox\nanon\nvx\nno_nick\n3\n-1\n42\n");
+}
+
+#[test]
+fn optional_chaining_and_null_coalescing_reject_invalid_inputs() {
+    let non_opt_chain = Case::new(
+        r#"
+struct User { name: str }
+fn main() -> void {
+    let u: User = User { name: "Velox" };
+    println(u?.name ?? "none");
+}
+"#,
+    )
+    .compile();
+    assert!(!non_opt_chain.status.success());
+    assert!(stderr(&non_opt_chain).contains("requires an optional struct"));
+
+    let non_opt_coalesce = Case::new(
+        r#"
+fn main() -> void {
+    let x: i64 = 10;
+    println(x ?? 20);
+}
+"#,
+    )
+    .compile();
+    assert!(!non_opt_coalesce.status.success());
+    assert!(stderr(&non_opt_coalesce).contains("must be an optional type"));
+
+    let bad_fallback = Case::new(
+        r#"
+fn main() -> void {
+    let x: i64? = null;
+    println(x ?? "bad");
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_fallback.status.success());
+    assert!(stderr(&bad_fallback).contains("incompatible") || stderr(&bad_fallback).contains("expected"));
+
+    let bare_null = Case::new(
+        r#"
+fn main() -> void {
+    let x = null;
+}
+"#,
+    )
+    .compile();
+    assert!(!bare_null.status.success());
+    assert!(stderr(&bare_null).contains("cannot infer type from `null`"));
+}
+
+#[test]
+fn optional_chaining_ternary_null_regression() {
+    let case = Case::new(
+        r#"
+struct Node { val: i64 }
+fn pick(flag: bool) -> Node? {
+    return flag ? Node { val: 77 } : null;
+}
+fn main() -> void {
+    println(pick(true)?.val ?? 0);
+    println(pick(false)?.val ?? 0);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "77\n0\n");
+}
+
+#[test]
+fn typed_lists_f64_bool_str_normal_inputs_work() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    let mut fs: [f64] = [3.5, 1.25];
+    fs.push(2.0);
+    println(fs.len());
+    println(fs[1]);
+    println(fs.contains(2.0));
+    fs[0] = 4.5;
+    for f in fs {
+        println(f);
+    }
+
+    let mut bs: [bool] = [true, false];
+    bs.push(true);
+    println(bs.len());
+    println(bs.contains(false));
+    println(bs.pop());
+
+    let mut ss: [str] = ["Velox", "Lang"];
+    ss.push("2026");
+    println(ss.len());
+    println(ss.contains("Lang"));
+    for s in ss {
+        println(s);
+    }
+
+    let empty_f: [f64] = [];
+    println(empty_f.len());
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(
+        stdout(&run),
+        "3\n1.25\ntrue\n4.5\n1.25\n2\n3\ntrue\ntrue\n3\ntrue\nVelox\nLang\n2026\n0\n"
+    );
+}
+
+#[test]
+fn typed_lists_reject_invalid_inputs() {
+    let bad_f64_push = Case::new(
+        r#"
+fn main() -> void {
+    let mut fs: [f64] = [1.0, 2.0];
+    fs.push("bad");
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_f64_push.status.success());
+
+    let bad_bool_assign = Case::new(
+        r#"
+fn main() -> void {
+    let mut bs: [bool] = [true];
+    bs[0] = 1;
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_bool_assign.status.success());
+
+    let bad_str_mismatch = Case::new(
+        r#"
+fn main() -> void {
+    let ss: [str] = [1, 2];
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_str_mismatch.status.success());
+}
+
+#[test]
+fn list_methods_remove_clear_sort_reverse_insert_slice_work() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    let mut nums: [i64] = [30, 10, 40, 20];
+    nums.sort();
+    nums.reverse();
+    println(nums[0]);
+    println(nums[3]);
+
+    nums.insert(1, 35);
+    let removed: i64 = nums.remove(2);
+    println(removed);
+    println(nums.len());
+
+    let sub: [i64] = nums[1..3];
+    println(sub.len());
+    println(sub[0]);
+    println(sub[1]);
+
+    let sub_inc: [i64] = nums[0..=1];
+    println(sub_inc.len());
+
+    nums.clear();
+    println(nums.len());
+
+    let mut words: [str] = ["pear", "apple", "orange"];
+    words.sort();
+    println(words[0]);
+    println(words[2]);
+
+    let mut floats: [f64] = [9.5, 1.5, 4.5];
+    floats.sort();
+    println(floats[0]);
+    println(floats[2]);
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(
+        stdout(&run),
+        "40\n10\n30\n4\n2\n35\n20\n2\n0\napple\npear\n1.5\n9.5\n"
+    );
+}
+
+#[test]
+fn list_methods_reject_invalid_inputs() {
+    let immutable_remove = Case::new(
+        r#"
+fn main() -> void {
+    let xs: [i64] = [1, 2, 3];
+    xs.remove(0);
+}
+"#,
+    )
+    .compile();
+    assert!(!immutable_remove.status.success());
+    assert!(stderr(&immutable_remove).contains("immutable"));
+
+    let bad_insert_type = Case::new(
+        r#"
+fn main() -> void {
+    let mut xs: [i64] = [1, 2];
+    xs.insert(0, "no");
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_insert_type.status.success());
+
+    let bad_slice_bound = Case::new(
+        r#"
+fn main() -> void {
+    let xs: [i64] = [1, 2, 3];
+    let s: [i64] = xs["a"..2];
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_slice_bound.status.success());
+
+    let oob_remove = Case::new(
+        r#"
+fn main() -> void {
+    let mut xs: [i64] = [1, 2];
+    xs.remove(5);
+}
+"#,
+    );
+    let build = oob_remove.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+    let run = oob_remove.run();
+    assert!(!run.status.success());
+    assert!(stderr(&run).contains("out of bounds"));
+}
+
+#[test]
+fn heterogeneous_lists_normal_and_error_inputs_work() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    let mut mixed = [10, "Velox", true, 2.5];
+    println(mixed.len());
+    println(mixed.contains("Velox"));
+    println(mixed.contains(99));
+    mixed.insert(1, false);
+    mixed.reverse();
+    for item in mixed {
+        println(item);
+    }
+    let slice: [any] = mixed[1..3];
+    println(slice.len());
+}
+"#,
+    );
+
+    let build = case.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+
+    let run = case.run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(
+        stdout(&run),
+        "4\ntrue\nfalse\n2.5\ntrue\nVelox\nfalse\n10\n2\n"
+    );
+
+    let bad_sort = Case::new(
+        r#"
+fn main() -> void {
+    let mut mixed = [10, "Velox", true];
+    mixed.sort();
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_sort.status.success());
+    assert!(stderr(&bad_sort).contains("not supported"));
+
+    let bad_typed = Case::new(
+        r#"
+fn main() -> void {
+    let xs: [i64] = [10, "Velox"];
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_typed.status.success());
+}

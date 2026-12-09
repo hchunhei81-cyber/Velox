@@ -99,6 +99,12 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     // 1. Parse .vx source files
     let mut vx_fns = Vec::new();
     let mut vx_structs: Vec<StructDef> = Vec::new();
+<<<<<<< HEAD
+=======
+    let mut vx_type_aliases: Vec<TypeAliasDef> = Vec::new();
+    let mut vx_traits: Vec<TraitDef> = Vec::new();
+    let mut vx_impls: Vec<ImplDef> = Vec::new();
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     let mut vx_enums: Vec<EnumDef> = Vec::new();
     let mut python_imports = Vec::new();
     for f in &vx_files {
@@ -115,12 +121,34 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
         for sd in &mut prog.structs {
             sd.origin = origin.clone();
         }
+<<<<<<< HEAD
+=======
+        for ta in &mut prog.type_aliases {
+            ta.origin = origin.clone();
+        }
+        for tr in &mut prog.traits {
+            tr.origin = origin.clone();
+        }
+        for im in &mut prog.impls {
+            im.origin = origin.clone();
+            for m in &mut im.methods {
+                m.origin = origin.clone();
+                m.is_extern = false;
+            }
+        }
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         for en in &mut prog.enums {
             en.origin = origin.clone();
         }
         python_imports.extend(prog.python_imports);
         vx_fns.extend(prog.fns);
         vx_structs.extend(prog.structs);
+<<<<<<< HEAD
+=======
+        vx_type_aliases.extend(prog.type_aliases);
+        vx_traits.extend(prog.traits);
+        vx_impls.extend(prog.impls);
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         vx_enums.extend(prog.enums);
     }
 
@@ -136,13 +164,18 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
                     vis: Vis::Export,
                     origin: h.to_string_lossy().to_string(),
                     is_extern: true,
+                    type_params: Vec::new(),
                     params: f
                         .params
                         .iter()
                         .enumerate()
                         .map(|(i, t)| (format!("a{}", i), t.clone()))
                         .collect(),
+<<<<<<< HEAD
                     defaults: vec![None; f.params.len()],
+=======
+                    default_params: vec![None; f.params.len()],
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     ret: f.ret,
                     body: Vec::new(),
                 },
@@ -151,9 +184,15 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     }
 
     // 3. Perform type checking
-    let prog = Program {
+    let mut prog = Program {
         fns: vx_fns,
         structs: vx_structs,
+<<<<<<< HEAD
+=======
+        type_aliases: vx_type_aliases,
+        traits: vx_traits,
+        impls: vx_impls,
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         enums: vx_enums,
         python_imports,
     };
@@ -165,7 +204,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
             f.ret.clone(),
         )?;
     }
-    checker.check(&prog)?;
+    checker.check_program(&mut prog)?;
 
     // 4. Merge extern and user functions for code generation
     let mut all = extern_fns;
@@ -173,6 +212,12 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     let prog = Program {
         fns: all,
         structs: prog.structs,
+<<<<<<< HEAD
+=======
+        type_aliases: prog.type_aliases,
+        traits: prog.traits,
+        impls: prog.impls,
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         enums: prog.enums,
         python_imports: prog.python_imports,
     };
@@ -272,13 +317,18 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
                     vis: Vis::Export,
                     origin: h.to_string_lossy().to_string(),
                     is_extern: true,
+                    type_params: Vec::new(),
                     params: f
                         .params
                         .iter()
                         .enumerate()
                         .map(|(i, t)| (format!("a{}", i), t.clone()))
                         .collect(),
+<<<<<<< HEAD
                     defaults: vec![None; f.params.len()],
+=======
+                    default_params: vec![None; f.params.len()],
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     ret: f.ret,
                     body: Vec::new(),
                 },
@@ -290,12 +340,18 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         return Err("E0503: Python imports are not supported in `--py` mode yet".into());
     }
 
-    let prog = Program {
+    let mut prog = Program {
         fns: vx_fns,
-
         structs: vx_structs,
+<<<<<<< HEAD
         enums: vx_enums,
 
+=======
+        type_aliases: Vec::new(),
+        traits: Vec::new(),
+        impls: Vec::new(),
+        enums: Vec::new(),
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         python_imports,
     };
     let mut checker = crate::types::Checker::new();
@@ -306,13 +362,19 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
             f.ret.clone(),
         )?;
     }
-    checker.check(&prog)?;
+    checker.check_program(&mut prog)?;
 
     let mut all = extern_fns;
     all.extend(prog.fns);
     let prog = Program {
         fns: all,
         structs: prog.structs,
+<<<<<<< HEAD
+=======
+        type_aliases: prog.type_aliases,
+        traits: prog.traits,
+        impls: prog.impls,
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         enums: prog.enums,
         python_imports: prog.python_imports,
     };
@@ -475,12 +537,17 @@ mod extern_merge_tests {
             vis: Vis::Export,
             origin: origin.into(),
             is_extern: true,
+            type_params: Vec::new(),
             params: params
-                .into_iter()
+                .iter()
                 .enumerate()
-                .map(|(i, ty)| (format!("a{i}"), ty))
+                .map(|(i, ty)| (format!("a{i}"), ty.clone()))
                 .collect(),
+<<<<<<< HEAD
             defaults: vec![None; param_count],
+=======
+            default_params: vec![None; params.len()],
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             ret,
             body: Vec::new(),
         }

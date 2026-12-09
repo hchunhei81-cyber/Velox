@@ -6,7 +6,17 @@ pub enum Tok {
     Str(String),
     Fn,
     Struct,
+<<<<<<< HEAD
     Enum,
+=======
+    Type,
+    Trait,
+    Impl,
+    Enum,
+    Loop,
+    Defer,
+    Guard,
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     Let,
     Mut,
     Return,
@@ -31,9 +41,13 @@ pub enum Tok {
     Comma,
     Semi,
     Colon,
+    ColonColon,
+    Label(String),
     Arrow,
     FatArrow,
     DotDot,
+    DotDotEq,
+    Ellipsis,
     Dot,
     Plus,
     PlusPlus,
@@ -48,6 +62,8 @@ pub enum Tok {
     Percent,
     Caret,
     Question,
+    QuestionDot,
+    QuestionQuestion,
     Shl,
     Shr,
     Eq,
@@ -184,7 +200,17 @@ impl<'a> Lexer<'a> {
                 let kind = match s.as_str() {
                     "fn" => Tok::Fn,
                     "struct" => Tok::Struct,
+<<<<<<< HEAD
                     "enum" => Tok::Enum,
+=======
+                    "type" => Tok::Type,
+                    "trait" => Tok::Trait,
+                    "impl" => Tok::Impl,
+                    "enum" => Tok::Enum,
+                    "loop" => Tok::Loop,
+                    "defer" => Tok::Defer,
+                    "guard" => Tok::Guard,
+>>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     "let" => Tok::Let,
                     "mut" => Tok::Mut,
                     "return" => Tok::Return,
@@ -334,7 +360,27 @@ impl<'a> Lexer<'a> {
                 b']' => Tok::RBracket,
                 b',' => Tok::Comma,
                 b';' => Tok::Semi,
-                b':' => Tok::Colon,
+                b':' => {
+                    if self.peek() == b':' {
+                        self.bump();
+                        Tok::ColonColon
+                    } else {
+                        Tok::Colon
+                    }
+                }
+                b'\'' => {
+                    if !(self.peek().is_ascii_alphabetic() || self.peek() == b'_') {
+                        return Err("expected label identifier after `'`".into());
+                    }
+                    let start = self.pos;
+                    while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
+                        self.bump();
+                    }
+                    let label = std::str::from_utf8(&self.src[start..self.pos])
+                        .unwrap()
+                        .to_string();
+                    Tok::Label(label)
+                }
                 b'+' => {
                     if self.peek() == b'+' {
                         self.bump();
@@ -364,7 +410,17 @@ impl<'a> Lexer<'a> {
                 }
                 b'%' => Tok::Percent,
                 b'^' => Tok::Caret,
-                b'?' => Tok::Question,
+                b'?' => {
+                    if self.peek() == b'.' {
+                        self.bump();
+                        Tok::QuestionDot
+                    } else if self.peek() == b'?' {
+                        self.bump();
+                        Tok::QuestionQuestion
+                    } else {
+                        Tok::Question
+                    }
+                }
                 b'&' => {
                     if self.peek() == b'&' {
                         self.bump();
@@ -439,7 +495,15 @@ impl<'a> Lexer<'a> {
                 b'.' => {
                     if self.peek() == b'.' {
                         self.bump();
-                        Tok::DotDot
+                        if self.peek() == b'.' {
+                            self.bump();
+                            Tok::Ellipsis
+                        } else if self.peek() == b'=' {
+                            self.bump();
+                            Tok::DotDotEq
+                        } else {
+                            Tok::DotDot
+                        }
                     } else {
                         Tok::Dot
                     }
