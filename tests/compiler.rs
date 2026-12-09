@@ -1566,7 +1566,10 @@ fn main() -> void {
 
     let run = case.run();
     assert!(run.status.success(), "runtime failed: {}", stderr(&run));
-    assert_eq!(stdout(&run), "10\n15\n6\ntrue\ntrue\nfalse\n10\n15\n75\nelo\n");
+    assert_eq!(
+        stdout(&run),
+        "10\n15\n6\ntrue\ntrue\nfalse\n10\n15\n75\nelo\n"
+    );
 }
 
 #[test]
@@ -1893,7 +1896,10 @@ fn main() -> void {
     )
     .compile();
     assert!(!bad_fallback.status.success());
-    assert!(stderr(&bad_fallback).contains("incompatible") || stderr(&bad_fallback).contains("expected"));
+    assert!(
+        stderr(&bad_fallback).contains("incompatible")
+            || stderr(&bad_fallback).contains("expected")
+    );
 
     let bare_null = Case::new(
         r#"
@@ -2627,7 +2633,10 @@ fn test_fs_json_and_format_stdlib() {
         "#,
     )
     .compile_and_run();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "Hello Velox!\nnum=42 flag=true\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Hello Velox!\nnum=42 flag=true\n"
+    );
 
     let err1 = Case::new("fn main() -> void { let x = fs_read(123); }").compile();
     assert!(!err1.status.success() && String::from_utf8_lossy(&err1.stderr).contains("E0308"));
@@ -2683,10 +2692,64 @@ fn test_pkg_fmt_and_docgen() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let formatted = veloxc::fmt::format_source("fn main() -> i64 {\nlet x = 1;\nreturn x;\n}\n");
-    assert_eq!(formatted, "fn main() -> i64 {\n    let x = 1;\n    return x;\n}\n");
+    assert_eq!(
+        formatted,
+        "fn main() -> i64 {\n    let x = 1;\n    return x;\n}\n"
+    );
 
-    let doc = veloxc::docgen::generate_markdown("struct Point { x: i64, y: i64 }\nfn add(a: i64, b: i64) -> i64 { return a + b; }", "demo.vx").unwrap();
+    let doc = veloxc::docgen::generate_markdown(
+        "struct Point { x: i64, y: i64 }\nfn add(a: i64, b: i64) -> i64 { return a + b; }",
+        "demo.vx",
+    )
+    .unwrap();
     assert!(doc.contains("## Structs"));
     assert!(doc.contains("`struct Point`"));
     assert!(doc.contains("`fn add(a: i64, b: i64) -> i64`"));
+}
+
+#[test]
+fn test_p1_5_custom_keywords_and_foreign_blocks() {
+    let out = Case::new(
+        r#"
+        fn main() -> void {
+            let mut x = 0;
+            unless x > 0 {
+                x = 1;
+            }
+            until x >= 4 {
+                x += 1;
+            }
+            repeat 3 {
+                x += 10;
+            }
+            repeat 0 {
+                x += 1000;
+            }
+            repeat -3 {
+                x += 1000;
+            }
+            let mut y = 0;
+            until y >= 2 {
+                y += 1;
+                x += 1;
+            }
+            println(x);
+            python {
+                print("py_inline_ok")
+            }
+            rust {
+                let r = 1;
+            }
+            java {
+                int j = 1;
+            }
+        }
+        "#,
+    )
+    .compile_and_run();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("36\n"));
+
+    let err = Case::new("fn main() -> void { repeat \"bad\" { } }").compile();
+    assert!(!err.status.success() && String::from_utf8_lossy(&err.stderr).contains("E0308"));
 }

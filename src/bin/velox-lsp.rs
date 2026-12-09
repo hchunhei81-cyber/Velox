@@ -589,6 +589,12 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Loop
             | Tok::Defer
             | Tok::Guard
+            | Tok::Unless
+            | Tok::Until
+            | Tok::Repeat
+            | Tok::Python
+            | Tok::Rust
+            | Tok::Java
             | Tok::Let
             | Tok::Mut
             | Tok::Return

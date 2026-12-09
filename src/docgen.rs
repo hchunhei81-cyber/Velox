@@ -64,8 +64,17 @@ pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
         for t in &prog.traits {
             md.push_str(&format!("### `trait {}`\n\n", t.name));
             for m in &t.methods {
-                let ps: Vec<String> = m.params.iter().map(|p| format!("{}: {}", p.0, ty_name(&p.1))).collect();
-                md.push_str(&format!("- `fn {}({}) -> {}`\n", m.name, ps.join(", "), ty_name(&m.ret)));
+                let ps: Vec<String> = m
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.0, ty_name(&p.1)))
+                    .collect();
+                md.push_str(&format!(
+                    "- `fn {}({}) -> {}`\n",
+                    m.name,
+                    ps.join(", "),
+                    ty_name(&m.ret)
+                ));
             }
             md.push('\n');
         }
@@ -74,8 +83,17 @@ pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
     if !prog.fns.is_empty() {
         md.push_str("## Functions\n\n");
         for f in &prog.fns {
-            let ps: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.0, ty_name(&p.1))).collect();
-            md.push_str(&format!("### `fn {}({}) -> {}`\n\n", f.name, ps.join(", "), ty_name(&f.ret)));
+            let ps: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.0, ty_name(&p.1)))
+                .collect();
+            md.push_str(&format!(
+                "### `fn {}({}) -> {}`\n\n",
+                f.name,
+                ps.join(", "),
+                ty_name(&f.ret)
+            ));
         }
     }
 

@@ -22,11 +22,15 @@ pub fn add_dependency(dir: &Path, dep: &str, version: &str) -> Result<(), String
         content.push_str("\n[dependencies]\n");
     }
     let entry = format!("{} = \"{}\"\n", dep, version);
-    if content.lines().any(|l| l.trim_start().starts_with(&format!("{} =", dep))) {
+    if content
+        .lines()
+        .any(|l| l.trim_start().starts_with(&format!("{} =", dep)))
+    {
         return Err(format!("dependency `{}` already present", dep));
     }
     content.push_str(&entry);
-    fs::write(&manifest_path, content).map_err(|e| format!("failed to update velox.toml: {}", e))?;
+    fs::write(&manifest_path, content)
+        .map_err(|e| format!("failed to update velox.toml: {}", e))?;
     Ok(())
 }
 

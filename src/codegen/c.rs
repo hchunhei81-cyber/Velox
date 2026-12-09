@@ -51,7 +51,7 @@ impl CEmitter {
             .collect();
 
         self.out
-            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n#include <sys/stat.h>\n\n");
+            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#include <sys/wait.h>\n\n");
         self.out.push_str("typedef const char* velox_str;\n");
         self.out.push_str(
             "static void velox_panic(const char *msg) { fprintf(stderr, \"PANIC: %s\\n\", msg); exit(1); }\n",
@@ -611,8 +611,10 @@ static double velox_py_call_f64(const char *module_name,
                 self.out
                     .push_str(&format!("typedef struct {{ int tag; }} {};\n", cname));
             } else {
-                self.out
-                    .push_str(&format!("typedef struct {} {{\n  int tag;\n  union {{\n", cname));
+                self.out.push_str(&format!(
+                    "typedef struct {} {{\n  int tag;\n  union {{\n",
+                    cname
+                ));
                 for (vi, v) in en.variants.iter().enumerate() {
                     if !v.fields.is_empty() {
                         self.out.push_str("    struct { ");
@@ -650,7 +652,8 @@ static double velox_py_call_f64(const char *module_name,
                     .all(|(_, ty)| ty_deps_satisfied(ty, &emitted_structs, &emitted_composites))
                 {
                     let c_name = c_struct_name(&st.name);
-                    self.out.push_str(&format!("typedef struct {} {{\n", c_name));
+                    self.out
+                        .push_str(&format!("typedef struct {} {{\n", c_name));
                     for (n, t) in &st.fields {
                         self.out
                             .push_str(&format!("  {} {};\n", c_ty(t), c_field_name(n)));
@@ -700,7 +703,10 @@ static double velox_py_call_f64(const char *module_name,
                             ));
                         }
                         Ty::Result(ok, err) => {
-                            self.out.push_str(&format!("typedef struct {} {{\n  bool is_ok;\n  union {{\n", cname));
+                            self.out.push_str(&format!(
+                                "typedef struct {} {{\n  bool is_ok;\n  union {{\n",
+                                cname
+                            ));
                             if **ok != Ty::Void {
                                 self.out.push_str(&format!("    {} ok_val;\n", c_ty(ok)));
                             }
@@ -713,7 +719,10 @@ static double velox_py_call_f64(const char *module_name,
                             self.out.push_str(&format!("  }} data;\n}} {};\n", cname));
                         }
                         Ty::Union(variants) => {
-                            self.out.push_str(&format!("typedef struct {} {{\n  int tag;\n  union {{\n", cname));
+                            self.out.push_str(&format!(
+                                "typedef struct {} {{\n  int tag;\n  union {{\n",
+                                cname
+                            ));
                             for (i, v) in variants.iter().enumerate() {
                                 if *v != Ty::Void {
                                     self.out.push_str(&format!("    {} v{};\n", c_ty(v), i));
@@ -917,7 +926,11 @@ static double velox_py_call_f64(const char *module_name,
                 let e = self.expr(init);
                 self.out
                     .push_str(&format!("{}{} {} = {};\n", pad, c_ty(&st_ty), tmp, e));
-                let sf = self.struct_fields.get(struct_name).cloned().unwrap_or_default();
+                let sf = self
+                    .struct_fields
+                    .get(struct_name)
+                    .cloned()
+                    .unwrap_or_default();
                 for (fname, bname, _) in fields {
                     let fty = sf.get(fname).cloned().unwrap_or(Ty::I64);
                     self.var_ty.insert(bname.clone(), fty.clone());
@@ -944,7 +957,8 @@ static double velox_py_call_f64(const char *module_name,
                 };
                 let lhs = self.expr(target);
                 let rhs = self.coerce_expr(value, &inner_ty);
-                self.out.push_str(&format!("{}*({}) = {};\n", pad, lhs, rhs));
+                self.out
+                    .push_str(&format!("{}*({}) = {};\n", pad, lhs, rhs));
             }
             Stmt::FieldAssign(target, value) => {
                 let target_ty = self.expr_ty(target);
@@ -1098,6 +1112,48 @@ static double velox_py_call_f64(const char *module_name,
             }
             Stmt::Defer(stmts) => {
                 self.defer_stack.push(stmts.clone());
+            }
+            Stmt::Unless { cond, body } => {
+                let c = self.expr(cond);
+                self.out.push_str(&format!("{}if (!({})) {{\n", pad, c));
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.out.push_str(&format!("{}}}\n", pad));
+            }
+            Stmt::Until { cond, body } => {
+                let c = self.expr(cond);
+                self.out.push_str(&format!("{}while (!({})) {{\n", pad, c));
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.out.push_str(&format!("{}}}\n", pad));
+            }
+            Stmt::Repeat { count, body } => {
+                let n = self.expr(count);
+                let idx = format!("_rep_{}", ind);
+                self.out.push_str(&format!(
+                    "{}for (int64_t {} = 0; {} < ({}); {}++) {{\n",
+                    pad, idx, idx, n, idx
+                ));
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.out.push_str(&format!("{}}}\n", pad));
+            }
+            Stmt::ForeignBlock { lang, code } => {
+                let escaped = code.replace('\\', "\\\\").replace('"', "\\\"");
+                if lang == "python" {
+                    self.out.push_str(&format!(
+                        "{}{{ pid_t _pid = fork(); if (_pid == 0) {{ execlp(\"python3\", \"python3\", \"-c\", \"{}\", (char*)NULL); _exit(127); }} else if (_pid < 0) {{ velox_panic(\"failed to fork for python block\"); }} else {{ int _st = 0; waitpid(_pid, &_st, 0); if (!WIFEXITED(_st) || WEXITSTATUS(_st) != 0) velox_panic(\"python block failed\"); }} }}\n",
+                        pad, escaped
+                    ));
+                } else {
+                    self.out.push_str(&format!(
+                        "{}/* inline {} block: {} */\n",
+                        pad, lang, escaped
+                    ));
+                }
             }
             Stmt::Guard { cond, else_body } => {
                 let cx = self.expr(cond);
@@ -1373,8 +1429,13 @@ static double velox_py_call_f64(const char *module_name,
                         return Some(ty);
                     }
                 }
-                Stmt::While(_, b) | Stmt::For { body: b, .. } | Stmt::ForEach { body: b, .. }
-                | Stmt::Guard { else_body: b, .. } => {
+                Stmt::While(_, b)
+                | Stmt::For { body: b, .. }
+                | Stmt::ForEach { body: b, .. }
+                | Stmt::Guard { else_body: b, .. }
+                | Stmt::Unless { body: b, .. }
+                | Stmt::Until { body: b, .. }
+                | Stmt::Repeat { body: b, .. } => {
                     if let Some(ty) = self.loop_break_ty(b) {
                         return Some(ty);
                     }
@@ -1406,9 +1467,7 @@ static double velox_py_call_f64(const char *module_name,
                 Ty::Option(inner_t) => *inner_t,
                 other => other,
             },
-            Expr::EnumInit { enum_name, .. } => {
-                Ty::Enum(enum_name.clone().unwrap_or_default())
-            }
+            Expr::EnumInit { enum_name, .. } => Ty::Enum(enum_name.clone().unwrap_or_default()),
             Expr::GenericCall(n, _, _) => self.fn_ret.get(n).cloned().unwrap_or(Ty::I64),
             Expr::GenericStructInit(n, _, _) => Ty::Struct(n.clone()),
             Expr::Ternary(_, yes, no) => {
@@ -1477,9 +1536,7 @@ static double velox_py_call_f64(const char *module_name,
                 }
             }
             Expr::Spread(inner) => self.expr_ty(inner),
-            Expr::Tuple(items) => {
-                Ty::Tuple(items.iter().map(|item| self.expr_ty(item)).collect())
-            }
+            Expr::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.expr_ty(item)).collect()),
             Expr::Index(base, _) => match self.expr_ty(base) {
                 Ty::List(inner) => *inner,
                 _ => Ty::I64,
@@ -1513,10 +1570,31 @@ static double velox_py_call_f64(const char *module_name,
                 }
             }
             Expr::Call(n, _) => {
-                if matches!(n.as_str(), "sqrt" | "pow" | "sin" | "cos" | "tan" | "floor" | "ceil" | "fabs" | "rand_float") {
+                if matches!(
+                    n.as_str(),
+                    "sqrt"
+                        | "pow"
+                        | "sin"
+                        | "cos"
+                        | "tan"
+                        | "floor"
+                        | "ceil"
+                        | "fabs"
+                        | "rand_float"
+                ) {
                     return Ty::F64;
                 }
-                if matches!(n.as_str(), "fs_exists" | "fs_remove" | "fs_mkdir" | "map_has" | "map_remove" | "set_insert" | "set_contains" | "set_remove") {
+                if matches!(
+                    n.as_str(),
+                    "fs_exists"
+                        | "fs_remove"
+                        | "fs_mkdir"
+                        | "map_has"
+                        | "map_remove"
+                        | "set_insert"
+                        | "set_contains"
+                        | "set_remove"
+                ) {
                     return Ty::Bool;
                 }
                 if matches!(n.as_str(), "json_stringify_kv" | "format") {
@@ -1634,8 +1712,10 @@ static double velox_py_call_f64(const char *module_name,
                     return format!("velox_list_{}_new()", list_suffix(exp_inner));
                 }
                 if **exp_inner == Ty::Any && self.expr_ty(e) != Ty::List(Box::new(Ty::Any)) {
-                    let values: Vec<String> =
-                        items.iter().map(|item| self.coerce_expr(item, &Ty::Any)).collect();
+                    let values: Vec<String> = items
+                        .iter()
+                        .map(|item| self.coerce_expr(item, &Ty::Any))
+                        .collect();
                     return format!(
                         "velox_list_any_from_array({}, (velox_any[]){{{}}})",
                         values.len(),
@@ -1804,9 +1884,20 @@ static double velox_py_call_f64(const char *module_name,
                             self.coerce_expr(&arm.value, &res_ty)
                         };
                         if res_ty == Ty::Void {
-                            out.push_str(&format!("{}if ({}) {{ {}; }} ", prefix, conds.join(" || "), val_c));
+                            out.push_str(&format!(
+                                "{}if ({}) {{ {}; }} ",
+                                prefix,
+                                conds.join(" || "),
+                                val_c
+                            ));
                         } else {
-                            out.push_str(&format!("{}if ({}) {{ {} = {}; }} ", prefix, conds.join(" || "), rvar, val_c));
+                            out.push_str(&format!(
+                                "{}if ({}) {{ {} = {}; }} ",
+                                prefix,
+                                conds.join(" || "),
+                                rvar,
+                                val_c
+                            ));
                         }
                     }
                 }
@@ -2075,7 +2166,10 @@ static double velox_py_call_f64(const char *module_name,
                                 }
                             }
                             match guard_expr {
-                                Some(g) => format!("({{ {} ({} ? {} : {}); }})", binds_c, g, branch, fallback),
+                                Some(g) => format!(
+                                    "({{ {} ({} ? {} : {}); }})",
+                                    binds_c, g, branch, fallback
+                                ),
                                 None => format!("({{ {} {}; }})", binds_c, branch),
                             }
                         }
@@ -2087,10 +2181,9 @@ static double velox_py_call_f64(const char *module_name,
                                     "({{ {} {} = {}; ({} ? {} : {}); }})",
                                     sc_c, bvar, mvar, g, branch, fallback
                                 ),
-                                None => format!(
-                                    "({{ {} {} = {}; {}; }})",
-                                    sc_c, bvar, mvar, branch
-                                ),
+                                None => {
+                                    format!("({{ {} {} = {}; {}; }})", sc_c, bvar, mvar, branch)
+                                }
                             }
                         }
                         MatchPattern::Wildcard => match guard_expr {
@@ -2207,14 +2300,22 @@ static double velox_py_call_f64(const char *module_name,
             Expr::Index(base, index) => {
                 let base_ty = self.expr_ty(base);
                 match base_ty {
-                    Ty::Str => format!("velox_str_byte_at({}, {})", self.expr(base), self.expr(index)),
+                    Ty::Str => format!(
+                        "velox_str_byte_at({}, {})",
+                        self.expr(base),
+                        self.expr(index)
+                    ),
                     Ty::List(inner) => format!(
                         "velox_list_{}_get({}, {})",
                         list_suffix(&inner),
                         self.expr(base),
                         self.expr(index)
                     ),
-                    _ => format!("velox_list_i64_get({}, {})", self.expr(base), self.expr(index)),
+                    _ => format!(
+                        "velox_list_i64_get({}, {})",
+                        self.expr(base),
+                        self.expr(index)
+                    ),
                 }
             }
             Expr::Slice(base, start, end, inclusive) => {
@@ -2468,7 +2569,9 @@ static double velox_py_call_f64(const char *module_name,
                 }
                 if recv_ty == Ty::Range {
                     return match method.as_str() {
-                        "contains" => format!("velox_range_contains({}, {})", handle, self.expr(&args[0])),
+                        "contains" => {
+                            format!("velox_range_contains({}, {})", handle, self.expr(&args[0]))
+                        }
                         "len" => format!("velox_range_len({})", handle),
                         "start" => format!("({}).start", handle),
                         "end" => format!("({}).end", handle),
@@ -2550,7 +2653,10 @@ static double velox_py_call_f64(const char *module_name,
                     let msg = self.expr(&args[0].value);
                     return format!("velox_panic({})", msg);
                 }
-                if matches!(n.as_str(), "sqrt" | "sin" | "cos" | "tan" | "floor" | "ceil" | "fabs") {
+                if matches!(
+                    n.as_str(),
+                    "sqrt" | "sin" | "cos" | "tan" | "floor" | "ceil" | "fabs"
+                ) {
                     let v = self.expr(&args[0].value);
                     return format!("{}((double)({}))", n, v);
                 }
@@ -2729,13 +2835,30 @@ static double velox_py_call_f64(const char *module_name,
                         Ty::Any => format!("velox_any_print({}, \"{}\")", value, newline),
                         Ty::Union(ref vs) => {
                             let tmp = self.fresh_temp();
-                            let mut out = format!("({{ {} {} = {}; switch ({}.tag) {{ ", c_ty(&at), tmp, value, tmp);
+                            let mut out = format!(
+                                "({{ {} {} = {}; switch ({}.tag) {{ ",
+                                c_ty(&at),
+                                tmp,
+                                value,
+                                tmp
+                            );
                             for (i, vty) in vs.iter().enumerate() {
                                 let p = match vty {
-                                    Ty::I64 => format!("printf(\"%lld{}\", (long long){}.data.v{})", newline, tmp, i),
-                                    Ty::F64 => format!("printf(\"%.17g{}\", (double){}.data.v{})", newline, tmp, i),
-                                    Ty::Bool => format!("printf(\"%s{}\", {}.data.v{} ? \"true\" : \"false\")", newline, tmp, i),
-                                    Ty::Str => format!("printf(\"%s{}\", {}.data.v{})", newline, tmp, i),
+                                    Ty::I64 => format!(
+                                        "printf(\"%lld{}\", (long long){}.data.v{})",
+                                        newline, tmp, i
+                                    ),
+                                    Ty::F64 => format!(
+                                        "printf(\"%.17g{}\", (double){}.data.v{})",
+                                        newline, tmp, i
+                                    ),
+                                    Ty::Bool => format!(
+                                        "printf(\"%s{}\", {}.data.v{} ? \"true\" : \"false\")",
+                                        newline, tmp, i
+                                    ),
+                                    Ty::Str => {
+                                        format!("printf(\"%s{}\", {}.data.v{})", newline, tmp, i)
+                                    }
                                     _ => "(void)0".into(),
                                 };
                                 out.push_str(&format!("case {}: {}; break; ", i, p));
@@ -2778,10 +2901,7 @@ static double velox_py_call_f64(const char *module_name,
 
                 let meta = self.fn_defs.get(n).cloned();
                 let needs_binding = args.iter().any(|a| a.name.is_some())
-                    || meta
-                        .as_ref()
-                        .map(|m| args.len() < m.len())
-                        .unwrap_or(false);
+                    || meta.as_ref().map(|m| args.len() < m.len()).unwrap_or(false);
 
                 if needs_binding {
                     if let Some(params) = meta {
@@ -2789,7 +2909,8 @@ static double velox_py_call_f64(const char *module_name,
                         let mut pos = 0usize;
                         for arg in args {
                             if let Some(ref aname) = arg.name {
-                                if let Some(idx) = params.iter().position(|(pn, _, _)| pn == aname) {
+                                if let Some(idx) = params.iter().position(|(pn, _, _)| pn == aname)
+                                {
                                     ordered[idx] = Some(arg.value.clone());
                                 }
                             } else {
@@ -3048,17 +3169,35 @@ fn collect_expr_tuples(
             register_tuple_ty(&r, seen, out);
             r
         }
-        Expr::Ref(inner) => Ty::Ref(Box::new(collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out))),
-        Expr::MutRef(inner) => Ty::MutRef(Box::new(collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out))),
-        Expr::Deref(inner) => match collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out) {
-            Ty::Ref(t) | Ty::MutRef(t) => *t,
-            other => other,
-        },
-        Expr::Try(inner) => match collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out) {
-            Ty::Result(ok_t, _) => *ok_t,
-            Ty::Option(t) => *t,
-            other => other,
-        },
+        Expr::Ref(inner) => Ty::Ref(Box::new(collect_expr_tuples(
+            inner,
+            var_ty,
+            struct_fields,
+            fn_ret,
+            seen,
+            out,
+        ))),
+        Expr::MutRef(inner) => Ty::MutRef(Box::new(collect_expr_tuples(
+            inner,
+            var_ty,
+            struct_fields,
+            fn_ret,
+            seen,
+            out,
+        ))),
+        Expr::Deref(inner) => {
+            match collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out) {
+                Ty::Ref(t) | Ty::MutRef(t) => *t,
+                other => other,
+            }
+        }
+        Expr::Try(inner) => {
+            match collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out) {
+                Ty::Result(ok_t, _) => *ok_t,
+                Ty::Option(t) => *t,
+                other => other,
+            }
+        }
         Expr::Switch(scrut, arms) => {
             collect_expr_tuples(scrut, var_ty, struct_fields, fn_ret, seen, out);
             let mut rt = Ty::Void;
@@ -3074,7 +3213,9 @@ fn collect_expr_tuples(
             collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
             Ty::Void
         }
-        Expr::EnumInit { enum_name, args, .. } => {
+        Expr::EnumInit {
+            enum_name, args, ..
+        } => {
             for a in args {
                 collect_expr_tuples(a, var_ty, struct_fields, fn_ret, seen, out);
             }
@@ -3114,9 +3255,7 @@ fn collect_expr_tuples(
                 Ty::List(Box::new(elem_ty.unwrap_or(Ty::I64)))
             }
         }
-        Expr::Spread(inner) => {
-            collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out)
-        }
+        Expr::Spread(inner) => collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out),
         Expr::Tuple(items) => {
             let tys: Vec<Ty> = items
                 .iter()
@@ -3370,14 +3509,36 @@ fn collect_stmt_tuples(
                 collect_stmt_tuples(body, &mut inner, struct_fields, fn_ret, seen, out);
             }
             Stmt::Labeled(_, inner) => {
-                collect_stmt_tuples(std::slice::from_ref(inner), var_ty, struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(
+                    std::slice::from_ref(inner),
+                    var_ty,
+                    struct_fields,
+                    fn_ret,
+                    seen,
+                    out,
+                );
             }
             Stmt::Defer(body) => {
                 collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
             }
-            Stmt::Guard { cond, else_body } => {
+            Stmt::Guard { cond, else_body }
+            | Stmt::Unless {
+                cond,
+                body: else_body,
+            }
+            | Stmt::Until {
+                cond,
+                body: else_body,
+            } => {
                 collect_expr_tuples(cond, var_ty, struct_fields, fn_ret, seen, out);
-                collect_stmt_tuples(else_body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(
+                    else_body,
+                    &mut var_ty.clone(),
+                    struct_fields,
+                    fn_ret,
+                    seen,
+                    out,
+                );
             }
             Stmt::LetStruct { init, .. } => {
                 collect_expr_tuples(init, var_ty, struct_fields, fn_ret, seen, out);
@@ -3386,7 +3547,11 @@ fn collect_stmt_tuples(
                 collect_expr_tuples(a, var_ty, struct_fields, fn_ret, seen, out);
                 collect_expr_tuples(b, var_ty, struct_fields, fn_ret, seen, out);
             }
-            Stmt::Return(None) | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Return(None)
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Repeat { .. }
+            | Stmt::ForeignBlock { .. } => {}
         }
     }
 }
@@ -3419,7 +3584,14 @@ fn collect_program_composites(
         for (n, ty) in &f.params {
             var_ty.insert(n.clone(), ty.clone());
         }
-        collect_stmt_tuples(&f.body, &mut var_ty, struct_fields, fn_ret, &mut seen, &mut out);
+        collect_stmt_tuples(
+            &f.body,
+            &mut var_ty,
+            struct_fields,
+            fn_ret,
+            &mut seen,
+            &mut out,
+        );
     }
     out
 }

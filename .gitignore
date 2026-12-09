@@ -63,5 +63,8 @@ veloxc
 complier.html
 !docs/complier.html
 experiments/
+# Velox docs
 docs/projects_50.md
 docs/velox_1.0_audit.md
+docs/RELEASE_CHECKLIST.md
+docs/benchmarks/velox-1.0.0-rc.1-macos-arm64.md

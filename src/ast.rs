@@ -35,7 +35,6 @@ pub enum Vis {
     Export,
 }
 
-
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
     Int(i64),
@@ -189,6 +188,22 @@ pub enum Stmt {
     Guard {
         cond: Expr,
         else_body: Vec<Stmt>,
+    },
+    Unless {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    Until {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    Repeat {
+        count: Expr,
+        body: Vec<Stmt>,
+    },
+    ForeignBlock {
+        lang: String,
+        code: String,
     },
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),

@@ -655,9 +655,7 @@ impl Parser {
                     self.eat(&Tok::RParen)?;
                     if bindings.len() < 2 {
                         self.error_span = self.last_span;
-                        return Err(
-                            "tuple destructuring requires at least two bindings".into(),
-                        );
+                        return Err("tuple destructuring requires at least two bindings".into());
                     }
                     let ty = if *self.peek() == Tok::Colon {
                         self.bump();
@@ -668,11 +666,7 @@ impl Parser {
                     self.eat(&Tok::Eq)?;
                     let init = self.expr()?;
                     self.eat(&Tok::Semi)?;
-                    return Ok(Stmt::LetTuple {
-                        bindings,
-                        ty,
-                        init,
-                    });
+                    return Ok(Stmt::LetTuple { bindings, ty, init });
                 }
                 let name = self.ident()?;
                 if *self.peek() == Tok::LBrace && !mut_ {
@@ -799,6 +793,72 @@ impl Parser {
                     Ok(Stmt::Defer(vec![Stmt::Expr(e)]))
                 }
             }
+            Tok::Unless => {
+                self.bump();
+                let cond = self.expr()?;
+                let body = self.block()?;
+                Ok(Stmt::Unless { cond, body })
+            }
+            Tok::Until => {
+                self.bump();
+                let cond = self.expr()?;
+                let body = self.block()?;
+                Ok(Stmt::Until { cond, body })
+            }
+            Tok::Repeat => {
+                self.bump();
+                let count = self.expr()?;
+                let body = self.block()?;
+                Ok(Stmt::Repeat { count, body })
+            }
+            Tok::Python | Tok::Rust | Tok::Java => {
+                let lang = match self.bump() {
+                    Tok::Python => "python",
+                    Tok::Rust => "rust",
+                    Tok::Java => "java",
+                    _ => unreachable!(),
+                }
+                .to_string();
+                self.eat(&Tok::LBrace)?;
+                let mut depth = 1usize;
+                let mut parts: Vec<String> = Vec::new();
+                while depth > 0 {
+                    let tok = self.bump();
+                    match tok {
+                        Tok::Eof => return Err(format!("unterminated `{} {{ ... }}` block", lang)),
+                        Tok::LBrace => {
+                            depth += 1;
+                            parts.push("{".into());
+                        }
+                        Tok::RBrace => {
+                            depth -= 1;
+                            if depth > 0 {
+                                parts.push("}".into());
+                            }
+                        }
+                        Tok::Ident(s) => parts.push(s),
+                        Tok::Int(n) => parts.push(n.to_string()),
+                        Tok::Float(f) => parts.push(f.to_string()),
+                        Tok::Str(s) => parts.push(format!("\"{}\"", s.replace('"', "\\\""))),
+                        Tok::LParen => parts.push("(".into()),
+                        Tok::RParen => parts.push(")".into()),
+                        Tok::Semi => parts.push(";".into()),
+                        Tok::Comma => parts.push(",".into()),
+                        Tok::Dot => parts.push(".".into()),
+                        Tok::Eq => parts.push("=".into()),
+                        Tok::Plus => parts.push("+".into()),
+                        Tok::Minus => parts.push("-".into()),
+                        Tok::Star => parts.push("*".into()),
+                        Tok::Slash => parts.push("/".into()),
+                        Tok::Colon => parts.push(":".into()),
+                        _ => parts.push(" ".into()),
+                    }
+                }
+                Ok(Stmt::ForeignBlock {
+                    lang,
+                    code: parts.join(" "),
+                })
+            }
             Tok::Guard => {
                 self.bump();
                 let cond = self.condition_expr()?;
@@ -908,7 +968,8 @@ impl Parser {
                         Expr::Field(_, _) => Ok(Stmt::FieldAssign(e, value)),
                         Expr::Deref(inner) => {
                             if op.is_some() {
-                                Err("compound assignment through dereference is not supported".into())
+                                Err("compound assignment through dereference is not supported"
+                                    .into())
                             } else {
                                 Ok(Stmt::DerefAssign((**inner).clone(), value))
                             }
@@ -1387,7 +1448,10 @@ impl Parser {
                         },
                     ));
                 }
-                if name == "switch" && !self.struct_names.contains("switch") && *self.peek() != Tok::LParen {
+                if name == "switch"
+                    && !self.struct_names.contains("switch")
+                    && *self.peek() != Tok::LParen
+                {
                     self.condition_depth += 1;
                     let scrutinee_res = self.expr();
                     self.condition_depth -= 1;
@@ -1555,10 +1619,7 @@ impl Parser {
                             }
                             other => {
                                 self.error_span = self.last_span;
-                                return Err(format!(
-                                    "expected pattern in match, got {:?}",
-                                    other
-                                ));
+                                return Err(format!("expected pattern in match, got {:?}", other));
                             }
                         };
 
