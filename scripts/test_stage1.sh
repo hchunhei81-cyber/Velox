@@ -363,10 +363,14 @@ grep -q "PARALLEL LOCAL WRITE PASS" "$WORK/result.log"
 grep -q "PARALLEL REDUCTION COMPILE PASS" "$WORK/result.log"
 grep -qE '#pragma omp parallel for reduction\(\+: .*,' "$WORK/parallel-reduction.c"
 
-clang -std=c11 -O2 -Xpreprocessor -fopenmp \
-    -I"$(brew --prefix libomp)/include" \
+OMP_FLAGS=(-fopenmp)
+if [ "$(uname -s)" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+    OMP_PREFIX="$(brew --prefix libomp)"
+    OMP_FLAGS=(-Xpreprocessor -fopenmp -I"$OMP_PREFIX/include" -L"$OMP_PREFIX/lib" -lomp)
+fi
+
+clang -std=c11 -O2 "${OMP_FLAGS[@]}" \
     "$WORK/parallel-reduction.c" \
-    -L"$(brew --prefix libomp)/lib" -lomp \
     -o "$WORK/parallel-reduction"
 output=$("$WORK/parallel-reduction")
 expected=$(printf '499500\n499500')
@@ -380,10 +384,8 @@ echo "MULTI REDUCTION EXECUTION PASS"
 grep -q "PARALLEL F64 REDUCTION COMPILE PASS" "$WORK/result.log"
 grep -qE '#pragma omp parallel for reduction\(\+: .*\)' "$WORK/parallel-f64-reduction.c"
 
-clang -std=c11 -O2 -Xpreprocessor -fopenmp \
-    -I"$(brew --prefix libomp)/include" \
+clang -std=c11 -O2 "${OMP_FLAGS[@]}" \
     "$WORK/parallel-f64-reduction.c" \
-    -L"$(brew --prefix libomp)/lib" -lomp \
     -o "$WORK/parallel-f64-reduction"
 
 output=$("$WORK/parallel-f64-reduction")
