@@ -38,7 +38,7 @@ fn add_python_link_flags(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-use crate::ast::{EnumDef, FnDef, Program, StructDef, Vis};
+use crate::ast::{EnumDef, FnDef, ImplDef, Program, StructDef, TraitDef, TypeAliasDef, Vis};
 use crate::ffi::{self, FfiFn};
 use std::collections::HashSet;
 use std::fs;
@@ -99,6 +99,25 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     // 1. Parse .vx source files
     let mut vx_fns = Vec::new();
     let mut vx_structs: Vec<StructDef> = Vec::new();
+    let mut vx_type_aliases: Vec<TypeAliasDef> = Vec::new();
+    let mut vx_traits: Vec<TraitDef> = Vec::new();
+    let mut vx_impls: Vec<ImplDef> = Vec::new();
+    let mut vx_enums: Vec<EnumDef> = Vec::new();
+    let mut python_imports = Vec::new();
+    for f in &vx_files {
+        let raw = fs::read_to_string(f)
+            .map_err(|e| format!("E0200: cannot read `{}`: {}", f.display(), e))?;
+        let stripped = strip_using(&raw);
+        let toks = crate::lexer::Lexer::new(&stripped).tokenize()?;
+        let mut prog = crate::parser::Parser::new(toks).program()?;
+        let origin = f.to_string_lossy().to_string();
+        for fd in &mut prog.fns {
+            fd.origin = origin.clone();
+            fd.is_extern = false;
+        }
+        for sd in &mut prog.structs {
+            sd.origin = origin.clone();
+        }
         for ta in &mut prog.type_aliases {
             ta.origin = origin.clone();
         }
@@ -118,6 +137,31 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
         python_imports.extend(prog.python_imports);
         vx_fns.extend(prog.fns);
         vx_structs.extend(prog.structs);
+        vx_type_aliases.extend(prog.type_aliases);
+        vx_traits.extend(prog.traits);
+        vx_impls.extend(prog.impls);
+        vx_enums.extend(prog.enums);
+    }
+
+    // 2. Extract FFI functions from .h headers
+    let mut extern_fns: Vec<FnDef> = Vec::new();
+    for h in &h_files {
+        let raw = ffi::extract_functions(h)?;
+        for f in raw {
+            merge_extern_fn(
+                &mut extern_fns,
+                FnDef {
+                    name: f.name,
+                    vis: Vis::Export,
+                    origin: h.to_string_lossy().to_string(),
+                    is_extern: true,
+                    type_params: Vec::new(),
+                    params: f
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (format!("a{}", i), t.clone()))
+                        .collect(),
                     default_params: vec![None; f.params.len()],
                     ret: f.ret,
                     body: Vec::new(),
@@ -130,6 +174,28 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     let mut prog = Program {
         fns: vx_fns,
         structs: vx_structs,
+        type_aliases: vx_type_aliases,
+        traits: vx_traits,
+        impls: vx_impls,
+        enums: vx_enums,
+        python_imports,
+    };
+    let mut checker = crate::types::Checker::new();
+    for f in &extern_fns {
+        checker.register_extern(
+            &f.name,
+            f.params.iter().map(|(_, t)| t.clone()).collect(),
+            f.ret.clone(),
+        )?;
+    }
+    checker.check_program(&mut prog)?;
+
+    // 4. Merge extern and user functions for code generation
+    let mut all = extern_fns;
+    all.extend(prog.fns);
+    let prog = Program {
+        fns: all,
+        structs: prog.structs,
         type_aliases: prog.type_aliases,
         traits: prog.traits,
         impls: prog.impls,
@@ -275,6 +341,170 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
     let prog = Program {
         fns: all,
         structs: prog.structs,
+        type_aliases: prog.type_aliases,
+        traits: prog.traits,
+        impls: prog.impls,
+        enums: prog.enums,
+        python_imports: prog.python_imports,
+    };
+    let c = crate::codegen::c::CEmitter::new().emit(&prog)?;
+
+    if exports.is_empty() {
+        return Err("E0500: --py mode requires at least one `export fn`".into());
+    }
+
+    let stem = Path::new(src_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "invalid filename".to_string())?;
+    let libname = format!("_{}.dylib", stem);
+    let cfile_path = Path::new(out_dir).join(format!("{}.c", stem));
+    let libpath = Path::new(out_dir).join(&libname);
+    let pypath = Path::new(out_dir).join(format!("{}.py", stem));
+
+    fs::write(&cfile_path, &c).map_err(|e| format!("failed to write C source file: {}", e))?;
+
+    let mut cmd = Command::new("clang");
+    cmd.args(["-O2", "-shared", "-fPIC"]);
+    if has_openmp() {
+        cmd.arg("-fopenmp");
+    } else {
+        cmd.arg("-Wno-unknown-pragmas");
+    }
+    for h in &h_files {
+        if h.file_name().is_some() {
+            if let Some(lib) = ffi::lib_for_header(h) {
+                cmd.arg(format!("-l{}", lib));
+            }
+        }
+    }
+    cmd.arg("-o").arg(&libpath).arg(&cfile_path);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("clang compilation failed: {}", e))?;
+    if !status.success() {
+        return Err("clang shared-library compilation failed".into());
+    }
+
+    let py = crate::python::generate_wrapper(&libname, &exports);
+    fs::write(&pypath, py).map_err(|e| format!("failed to write Python wrapper: {}", e))?;
+    Ok(())
+}
+
+fn strip_using(src: &str) -> String {
+    src.lines()
+        .filter(|l| !l.trim_start().starts_with("using \""))
+        .map(|l| format!("{}\n", l))
+        .collect()
+}
+
+/// Collect .vx source files and .h headers using depth-first traversal (dependencies first).
+fn collect_files(
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+    active: &mut HashSet<PathBuf>,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("E0200: cannot find `{}`: {}", path.display(), e))?;
+
+    if active.contains(&canonical) {
+        return Err(format!(
+            "E0203: circular dependency detected `{}`",
+            canonical.display()
+        ));
+    }
+
+    if visited.contains(&canonical) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    active.insert(canonical.clone());
+    let dir = canonical.parent().unwrap_or_else(|| Path::new("."));
+    let src = fs::read_to_string(&canonical)
+        .map_err(|e| format!("E0200: cannot read `{}`: {}", path.display(), e))?;
+
+    let mut vx = Vec::new();
+    let mut h = Vec::new();
+    for line in src.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("using \"") {
+            let dep = match rest.find('"') {
+                Some(i) => &rest[..i],
+                None => return Err(format!("malformed using directive: {}", line)),
+            };
+            let dep_path = dir.join(dep);
+            if dep.ends_with(".h") {
+                let dc = match dep_path.canonicalize() {
+                    Ok(path) => path,
+                    Err(_) if ffi::is_system_header(dep) => PathBuf::from(dep),
+                    Err(e) => {
+                        return Err(format!(
+                            "E0200: cannot find header file `{}`: {}",
+                            dep_path.display(),
+                            e
+                        ));
+                    }
+                };
+                if visited.insert(dc.clone()) {
+                    h.push(dc);
+                }
+            } else {
+                let (dv, dh) = collect_files(&dep_path, visited, active)?;
+                vx.extend(dv);
+                h.extend(dh);
+            }
+        }
+    }
+    active.remove(&canonical);
+    visited.insert(canonical.clone());
+    vx.push(canonical);
+    Ok((vx, h))
+}
+
+fn has_openmp() -> bool {
+    if std::env::var_os("VELOX_DISABLE_OPENMP").is_some() {
+        return false;
+    }
+    let stem = format!("_velox_omp_test_{}", std::process::id());
+    let test = std::env::temp_dir().join(format!("{}.c", stem));
+    let binary = std::env::temp_dir().join(&stem);
+
+    if fs::write(&test, "int main(){return 0;}").is_err() {
+        return false;
+    }
+
+    let ok = Command::new("clang")
+        .arg("-fopenmp")
+        .arg("-o")
+        .arg(&binary)
+        .arg(&test)
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+
+    let _ = fs::remove_file(&test);
+    let _ = fs::remove_file(&binary);
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Ty;
+
+    fn declaration(origin: &str, params: Vec<Ty>, ret: Ty) -> FnDef {
+        FnDef {
+            name: "shared_api".into(),
+            vis: Vis::Export,
+            origin: origin.into(),
+            is_extern: true,
+            type_params: Vec::new(),
+            params: params
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| (format!("a{i}"), ty.clone()))
+                .collect(),
             default_params: vec![None; params.len()],
             ret,
             body: Vec::new(),

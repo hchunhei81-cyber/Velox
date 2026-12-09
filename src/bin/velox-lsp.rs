@@ -583,6 +583,12 @@ fn semantic_tokens(source: &str) -> Value {
             Tok::Fn
             | Tok::Struct
             | Tok::Enum
+            | Tok::Type
+            | Tok::Trait
+            | Tok::Impl
+            | Tok::Loop
+            | Tok::Defer
+            | Tok::Guard
             | Tok::Let
             | Tok::Mut
             | Tok::Return
@@ -674,6 +680,8 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Comma
             | Tok::Semi
             | Tok::Colon
+            | Tok::ColonColon
+            | Tok::Label(_)
             | Tok::Dot
             | Tok::Eof => None,
         };

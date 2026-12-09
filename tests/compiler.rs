@@ -50,6 +50,16 @@ impl Case {
             .expect("failed to launch veloxc without OpenMP")
     }
 
+    fn compile_and_run(&self) -> Output {
+        let compiled = self.compile();
+        assert!(
+            compiled.status.success(),
+            "compile failed: {}",
+            stderr(&compiled)
+        );
+        self.run()
+    }
+
     fn run(&self) -> Output {
         Command::new(&self.executable)
             .output()
@@ -2154,4 +2164,529 @@ fn main() -> void {
     )
     .compile();
     assert!(!bad_typed.status.success());
+}
+
+#[test]
+fn project_21_generic_functions_and_26_inference() {
+    let case = Case::new(
+        r#"
+fn identity<T>(x: T) -> T {
+    return x;
+}
+
+fn first<A, B>(a: A, b: B) -> A {
+    return a;
+}
+
+fn main() -> void {
+    println(identity<i64>(42));
+    println(identity("Velox"));
+    println(first(99, true));
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "42\nVelox\n99\n");
+
+    let bad = Case::new(
+        r#"
+fn identity<T>(x: T) -> T {
+    return x;
+}
+fn main() -> void {
+    println(identity<i64, bool>(1));
+}
+"#,
+    )
+    .compile();
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn project_22_generic_structs() {
+    let case = Case::new(
+        r#"
+struct Box<T> {
+    value: T,
+}
+
+fn main() -> void {
+    let bi: Box<i64> = Box<i64>(value: 7);
+    let bs = Box(value: "hi");
+    println(bi.value);
+    println(bs.value);
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "7\nhi\n");
+
+    let bad = Case::new(
+        r#"
+struct Box<T> {
+    value: T,
+}
+fn main() -> void {
+    let b: Box = Box<i64>(value: 1);
+}
+"#,
+    )
+    .compile();
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn project_23_result_type_35_try_and_36_error_propagation() {
+    let case = Case::new(
+        r#"
+fn parse_pos(n: i64) -> Result<i64, str> {
+    if n < 0 {
+        return Err("negative");
+    }
+    return Ok(n * 2);
+}
+
+fn double_pos(n: i64) -> Result<i64, str> {
+    let v = parse_pos(n)?;
+    return Ok(v + 1);
+}
+
+fn main() -> void {
+    let a: Result<i64, str> = double_pos(5);
+    let b: Result<i64, str> = double_pos(-1);
+    println(a.is_ok());
+    println(a.unwrap());
+    println(b.is_err());
+    println(b.unwrap_err());
+    println(b.unwrap_or(99));
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "true\n11\ntrue\nnegative\n99\n");
+
+    let bad_try = Case::new(
+        r#"
+fn f() -> i64 {
+    let r: Result<i64, str> = Ok(1);
+    return r?;
+}
+fn main() -> void {}
+"#,
+    )
+    .compile();
+    assert!(!bad_try.status.success());
+}
+
+#[test]
+fn project_24_type_aliases_and_25_union_types() {
+    let case = Case::new(
+        r#"
+type UserId = i64;
+type IdOrName = UserId | str;
+
+fn main() -> void {
+    let id: UserId = 123;
+    let mut x: IdOrName = id;
+    println(x);
+    x = "Alice";
+    println(x);
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "123\nAlice\n");
+
+    let bad_cycle = Case::new(
+        r#"
+type A = B;
+type B = A;
+fn main() -> void {
+    let x: A = 1;
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_cycle.status.success());
+
+    let bad_union = Case::new(
+        r#"
+fn main() -> void {
+    let x: i64 | str = true;
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_union.status.success());
+}
+
+#[test]
+fn project_27_traits_and_28_generic_constraints() {
+    let case = Case::new(
+        r#"
+trait Describable {
+    fn describe(self) -> str;
+}
+
+struct Item {
+    label: str,
+}
+
+impl Describable for Item {
+    fn describe(self) -> str {
+        return self.label;
+    }
+}
+
+fn show_desc<T: Describable>(x: T) -> str {
+    return x.describe();
+}
+
+fn add_any<T: Numeric>(a: T, b: T) -> T {
+    return a;
+}
+
+fn main() -> void {
+    let it = Item(label: "book");
+    println(it.describe());
+    println(show_desc(it));
+    println(add_any(10, 20));
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "book\nbook\n10\n");
+
+    let bad_constraint = Case::new(
+        r#"
+fn only_num<T: Numeric>(x: T) -> T {
+    return x;
+}
+fn main() -> void {
+    println(only_num("nope"));
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_constraint.status.success());
+}
+
+#[test]
+fn project_29_immutable_refs_and_30_mutable_refs() {
+    let case = Case::new(
+        r#"
+struct Counter {
+    val: i64,
+}
+
+fn read_ref(r: &i64) -> i64 {
+    return *r;
+}
+
+fn inc_ref(r: &mut i64) -> void {
+    *r = *r + 1;
+}
+
+fn bump_counter(c: &mut Counter) -> void {
+    c.val = c.val + 10;
+}
+
+fn main() -> void {
+    let mut x = 5;
+    println(read_ref(&x));
+    inc_ref(&mut x);
+    println(x);
+    let mut c = Counter(val: 3);
+    bump_counter(&mut c);
+    println(c.val);
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "5\n6\n13\n");
+
+    let bad_mut = Case::new(
+        r#"
+fn main() -> void {
+    let x = 1;
+    let r: &mut i64 = &mut x;
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_mut.status.success());
+
+    let bad_write = Case::new(
+        r#"
+fn main() -> void {
+    let x = 1;
+    let r: &i64 = &x;
+    *r = 2;
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_write.status.success());
+}
+
+#[test]
+fn project_31_switch_32_loop_33_labeled_break_34_defer() {
+    let case = Case::new(
+        r#"
+fn classify(n: i64) -> str {
+    return switch n {
+        1, 2 => "small",
+        10 => "ten",
+        _ => "other",
+    };
+}
+
+fn with_defer() -> i64 {
+    defer println("cleanup2");
+    defer println("cleanup1");
+    println("work");
+    return 42;
+}
+
+fn main() -> void {
+    println(classify(2));
+    println(classify(99));
+
+    let mut i = 0;
+    let found = loop {
+        i = i + 1;
+        if i == 4 {
+            break i * 10;
+        }
+    };
+    println(found);
+
+    let mut total = 0;
+    'outer: for a in 0..5 {
+        for b in 0..5 {
+            if a == 2 && b == 1 {
+                break 'outer;
+            }
+            total = total + 1;
+        }
+    }
+    println(total);
+    println(with_defer());
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(
+        stdout(&run),
+        "small\nother\n40\n11\nwork\ncleanup1\ncleanup2\n42\n"
+    );
+
+    let bad_label = Case::new(
+        r#"
+fn main() -> void {
+    for i in 0..3 {
+        break 'missing;
+    }
+}
+"#,
+    )
+    .compile();
+    assert!(!bad_label.status.success());
+}
+
+#[test]
+fn project_37_assert_38_panic_39_guard_40_destructuring() {
+    let case = Case::new(
+        r#"
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+enum Shape {
+    Origin,
+    Circle(f64),
+    Rect(i64, i64),
+}
+
+fn check_pos(n: i64) -> i64 {
+    guard n > 0 else {
+        return -1;
+    }
+    return n;
+}
+
+fn area_like(s: Shape) -> i64 {
+    return match s {
+        Shape::Origin => 0,
+        Shape::Circle(r) => 3,
+        Shape::Rect(w, h) => w * h,
+    };
+}
+
+fn main() -> void {
+    assert(1 + 1 == 2);
+    assert(true, "ok");
+    println(check_pos(-5));
+    println(check_pos(7));
+
+    let p = Point(x: 3, y: 4);
+    let Point { x, y: py } = p;
+    println(x + py);
+
+    let r = Shape::Rect(5, 6);
+    println(area_like(r));
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "-1\n7\n7\n30\n");
+
+    let panic_case = Case::new(
+        r#"
+fn main() -> void {
+    panic("boom");
+}
+"#,
+    );
+    let prun = panic_case.compile_and_run();
+    assert!(!prun.status.success());
+    assert!(stderr(&prun).contains("PANIC: boom"));
+
+    let bad_guard = Case::new(
+        r#"
+fn f(x: i64) -> void {
+    guard x > 0 else {
+        println("fallthrough");
+    }
+}
+fn main() -> void {}
+"#,
+    )
+    .compile();
+    assert!(!bad_guard.status.success());
+}
+
+#[test]
+fn test_math_and_random_stdlib() {
+    let out = Case::new(
+        r#"
+        fn main() -> void {
+            let s = sqrt(16.0);
+            let p = pow(2.0, 3.0);
+            let c = cos(0.0);
+            println(s);
+            println(p);
+            println(c);
+            rand_seed(42);
+            let r = rand_int(1, 10);
+            let rf = rand_float();
+            assert(r >= 1 && r <= 10);
+            assert(rf >= 0.0 && rf <= 1.0);
+        }
+        "#,
+    )
+    .compile_and_run();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "4\n8\n1\n");
+
+    let err1 = Case::new("fn main() -> void { let x = sqrt(\"bad\"); }").compile();
+    assert!(!err1.status.success() && String::from_utf8_lossy(&err1.stderr).contains("E0308"));
+    let err2 = Case::new("fn main() -> void { let x = rand_int(\"a\", 5); }").compile();
+    assert!(!err2.status.success() && String::from_utf8_lossy(&err2.stderr).contains("E0308"));
+}
+
+#[test]
+fn test_fs_json_and_format_stdlib() {
+    let out = Case::new(
+        r#"
+        fn main() -> void {
+            let path = "/tmp/velox_test_43.json";
+            let payload = json_stringify_kv("name", "Velox");
+            let w = fs_write(path, payload);
+            assert(fs_exists(path));
+            let content = fs_read(path);
+            match content {
+                Ok(s) => match json_get_str(s, "name") {
+                    Ok(v) => println(format("Hello {}!", v)),
+                    Err(e) => println(e),
+                },
+                Err(e) => println(e),
+            }
+            let ok = fs_remove(path);
+            assert(ok);
+            println(format("num={} flag={}", 42, true));
+        }
+        "#,
+    )
+    .compile_and_run();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "Hello Velox!\nnum=42 flag=true\n");
+
+    let err1 = Case::new("fn main() -> void { let x = fs_read(123); }").compile();
+    assert!(!err1.status.success() && String::from_utf8_lossy(&err1.stderr).contains("E0308"));
+    let err2 = Case::new("fn main() -> void { let x = format(123); }").compile();
+    assert!(!err2.status.success() && String::from_utf8_lossy(&err2.stderr).contains("E0308"));
+}
+
+#[test]
+fn test_hashmap_and_hashset_stdlib() {
+    let out = Case::new(
+        r#"
+        fn main() -> void {
+            let m = map_new();
+            map_set(m, "a", 10);
+            map_set(m, "b", 20);
+            assert(map_has(m, "a"));
+            assert(map_len(m) == 2);
+            match map_get(m, "a") {
+                Ok(v) => println(v),
+                Err(e) => println(e),
+            }
+            assert(map_remove(m, "a"));
+            assert(map_len(m) == 1);
+
+            let s = set_new();
+            assert(set_insert(s, "x"));
+            assert(!set_insert(s, "x"));
+            assert(set_contains(s, "x"));
+            assert(set_len(s) == 1);
+            assert(set_remove(s, "x"));
+            assert(set_len(s) == 0);
+        }
+        "#,
+    )
+    .compile_and_run();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "10\n");
+
+    let err1 = Case::new("fn main() -> void { let m = map_new(); map_set(m, 123, 1); }").compile();
+    assert!(!err1.status.success() && String::from_utf8_lossy(&err1.stderr).contains("E0308"));
+    let err2 = Case::new("fn main() -> void { let s = set_new(); set_insert(s, 123); }").compile();
+    assert!(!err2.status.success() && String::from_utf8_lossy(&err2.stderr).contains("E0308"));
+}
+
+#[test]
+fn test_pkg_fmt_and_docgen() {
+    let dir = std::env::temp_dir().join("velox_pkg_test_48");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    veloxc::pkg::init_package(&dir, "demo").unwrap();
+    veloxc::pkg::add_dependency(&dir, "math", "1.0.0").unwrap();
+    let deps = veloxc::pkg::list_dependencies(&dir).unwrap();
+    assert_eq!(deps, vec![("math".to_string(), "1.0.0".to_string())]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let formatted = veloxc::fmt::format_source("fn main() -> i64 {\nlet x = 1;\nreturn x;\n}\n");
+    assert_eq!(formatted, "fn main() -> i64 {\n    let x = 1;\n    return x;\n}\n");
+
+    let doc = veloxc::docgen::generate_markdown("struct Point { x: i64, y: i64 }\nfn add(a: i64, b: i64) -> i64 { return a + b; }", "demo.vx").unwrap();
+    assert!(doc.contains("## Structs"));
+    assert!(doc.contains("`struct Point`"));
+    assert!(doc.contains("`fn add(a: i64, b: i64) -> i64`"));
 }

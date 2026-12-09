@@ -24,6 +24,8 @@ pub enum Ty {
     Ref(Box<Ty>),
     MutRef(Box<Ty>),
     TypeParam(String),
+    HashMap,
+    HashSet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,16 +35,6 @@ pub enum Vis {
     Export,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum MatchPattern {
-    Int(i64),
-    EnumVariant {
-        enum_name: String,
-        variant: String,
-        tag: i64,
-    },
-    Wildcard,
-}
 
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
@@ -92,8 +84,6 @@ pub enum Expr {
     Bool(bool),
     Null,
     Str(String),
-    Some(Box<Expr>),
-    None,
     Array(Vec<Expr>),
     Spread(Box<Expr>),
     Tuple(Vec<Expr>),
@@ -247,6 +237,47 @@ pub struct StructDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypeAliasDef {
+    pub name: String,
+    pub vis: Vis,
+    pub origin: String,
+    pub ty: Ty,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub params: Vec<(String, Ty)>,
+    pub ret: Ty,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitDef {
+    pub name: String,
+    pub vis: Vis,
+    pub origin: String,
+    pub methods: Vec<TraitMethodSig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImplDef {
+    pub trait_name: Option<String>,
+    pub target_name: String,
+    pub origin: String,
+    pub methods: Vec<FnDef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub fields: Vec<Ty>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub vis: Vis,
+    pub origin: String,
     pub variants: Vec<EnumVariant>,
 }
 
@@ -254,12 +285,9 @@ pub struct StructDef {
 pub struct Program {
     pub fns: Vec<FnDef>,
     pub structs: Vec<StructDef>,
-<<<<<<< HEAD
-=======
     pub type_aliases: Vec<TypeAliasDef>,
     pub traits: Vec<TraitDef>,
     pub impls: Vec<ImplDef>,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     pub enums: Vec<EnumDef>,
     pub python_imports: Vec<String>,
 }

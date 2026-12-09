@@ -11,6 +11,9 @@ fn main() {
         println!("\nUsage:");
         println!("  veloxc <file.vx> [-o <output>]");
         println!("  veloxc <file.vx> --py [-o <output-dir>]");
+        println!("  veloxc pkg <init|add|list> ...");
+        println!("  veloxc fmt <file.vx> [--check]");
+        println!("  veloxc doc <file.vx> [-o <out.md>]");
         println!("  veloxc --explain <ERROR_CODE>");
         println!("  veloxc --version");
         return;
@@ -22,6 +25,94 @@ fn main() {
 
     if args.len() >= 3 && args[1] == "--explain" {
         explain(&args[2]);
+        return;
+    }
+
+    if args.len() >= 2 && args[1] == "fmt" {
+        if args.len() < 3 {
+            eprintln!("usage: veloxc fmt <file.vx> [--check]");
+            process::exit(1);
+        }
+        let path = &args[2];
+        let src = fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("error: {}", e);
+            process::exit(1);
+        });
+        let formatted = veloxc::fmt::format_source(&src);
+        if args.iter().any(|a| a == "--check") {
+            if src != formatted {
+                eprintln!("needs formatting: {}", path);
+                process::exit(1);
+            }
+        } else if let Err(e) = fs::write(path, formatted) {
+            eprintln!("error: {}", e);
+            process::exit(1);
+        }
+        return;
+    }
+
+    if args.len() >= 2 && args[1] == "doc" {
+        if args.len() < 3 {
+            eprintln!("usage: veloxc doc <file.vx> [-o <out.md>]");
+            process::exit(1);
+        }
+        let path = &args[2];
+        let src = fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("error: {}", e);
+            process::exit(1);
+        });
+        let md = veloxc::docgen::generate_markdown(&src, path).unwrap_or_else(|e| {
+            eprintln!("error: {}", e);
+            process::exit(1);
+        });
+        if let Some(out) = find_after(&args, "-o") {
+            if let Err(e) = fs::write(&out, md) {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
+        } else {
+            print!("{}", md);
+        }
+        return;
+    }
+
+    if args.len() >= 2 && args[1] == "pkg" {
+        let cwd = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        match args.get(2).map(|s| s.as_str()) {
+            Some("init") => {
+                let name = args.get(3).map(|s| s.as_str()).unwrap_or("velox-app");
+                if let Err(e) = veloxc::pkg::init_package(&cwd, name) {
+                    eprintln!("error: {}", e);
+                    process::exit(1);
+                }
+            }
+            Some("add") => {
+                let Some(dep) = args.get(3) else {
+                    eprintln!("usage: veloxc pkg add <name> [version]");
+                    process::exit(1);
+                };
+                let ver = args.get(4).map(|s| s.as_str()).unwrap_or("0.1.0");
+                if let Err(e) = veloxc::pkg::add_dependency(&cwd, dep, ver) {
+                    eprintln!("error: {}", e);
+                    process::exit(1);
+                }
+            }
+            Some("list") => match veloxc::pkg::list_dependencies(&cwd) {
+                Ok(deps) => {
+                    for (k, v) in deps {
+                        println!("{} = {}", k, v);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    process::exit(1);
+                }
+            },
+            _ => {
+                eprintln!("usage: veloxc pkg <init|add|list>");
+                process::exit(1);
+            }
+        }
         return;
     }
 

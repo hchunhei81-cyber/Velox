@@ -103,6 +103,8 @@ fn ty_mangle(ty: &Ty) -> String {
         Ty::Any => "any".into(),
         Ty::Range => "Range".into(),
         Ty::Struct(n) | Ty::Enum(n) | Ty::TypeParam(n) => n.clone(),
+        Ty::HashMap => "HashMap".into(),
+        Ty::HashSet => "HashSet".into(),
         Ty::GenericStruct(n, args) => {
             let parts: Vec<String> = args.iter().map(ty_mangle).collect();
             format!("{}__{}", n, parts.join("_"))
@@ -235,6 +237,7 @@ pub struct Checker {
     instantiated_structs: RefCell<HashMap<String, StructDef>>,
     instantiated_fns: RefCell<Vec<FnDef>>,
     instantiated_fn_names: RefCell<HashSet<String>>,
+    instantiated_fn_infos: RefCell<HashMap<String, FnInfo>>,
     python_imports: HashSet<String>,
     error_span: Cell<Option<Span>>,
     loop_depth: Cell<usize>,
@@ -333,6 +336,43 @@ impl Checker {
             fns,
             structs: HashMap::new(),
             enums: HashMap::new(),
+            traits: HashMap::new(),
+            methods: HashMap::new(),
+            trait_impls: HashMap::new(),
+            generic_fns: HashMap::new(),
+            generic_structs: HashMap::new(),
+            instantiated_structs: RefCell::new(HashMap::new()),
+            instantiated_fns: RefCell::new(Vec::new()),
+            instantiated_fn_names: RefCell::new(HashSet::new()),
+            instantiated_fn_infos: RefCell::new(HashMap::new()),
+            python_imports: HashSet::new(),
+            error_span: Cell::new(None),
+            loop_depth: Cell::new(0),
+            loop_stack: RefCell::new(Vec::new()),
+            in_defer: Cell::new(false),
+            parallel_depth: Cell::new(0),
+        }
+    }
+
+    pub fn last_error_span(&self) -> Option<Span> {
+        self.error_span.get()
+    }
+
+    fn mark_error_span(&self, span: Option<Span>) {
+        if self.error_span.get().is_none() {
+            self.error_span.set(span);
+        }
+    }
+
+    pub fn register_extern(&mut self, name: &str, params: Vec<Ty>, ret: Ty) -> Result<(), String> {
+        if self.fns.contains_key(name) {
+            return Err(format!("E0102: duplicate extern function `{}`", name));
+        }
+        let param_names = (0..params.len()).map(|i| format!("a{}", i)).collect();
+        let has_default = vec![false; params.len()];
+        self.fns.insert(
+            name.into(),
+            FnInfo {
                 param_names,
                 params,
                 has_default,
@@ -361,6 +401,7 @@ impl Checker {
         self.instantiated_structs.borrow_mut().clear();
         self.instantiated_fns.borrow_mut().clear();
         self.instantiated_fn_names.borrow_mut().clear();
+        self.instantiated_fn_infos.borrow_mut().clear();
 
         for module in &p.python_imports {
             if module != "math" {
@@ -530,7 +571,6 @@ impl Checker {
                 self.validate_type(ty, &st.origin, false)?;
             }
         }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
 
         let mut concrete_fns = Vec::new();
         for f in p.fns.drain(..) {
@@ -541,24 +581,6 @@ impl Checker {
                 self.generic_fns.insert(f.name.clone(), f);
                 continue;
             }
-<<<<<<< HEAD
-            let default_env = HashMap::new();
-            for ((name, param_ty), default) in f.params.iter().zip(&f.defaults) {
-                if let Some(value) = default {
-                    let actual = self.check_expr(value, &default_env, &f.origin)?;
-                    if !types_compatible(param_ty, &actual) {
-                        return Err(format!(
-                            "E0308: default value for parameter `{}` has type {:?}, but {:?} was expected",
-                            name, actual, param_ty
-                        ));
-                    }
-                }
-            }
-            let mut env = HashMap::new();
-            for (name, ty) in &f.params {
-                if *ty == Ty::Void {
-                    return Err(format!("E0308: parameter `{}` cannot have type void", name));
-=======
             if !f.is_extern {
                 for (_, ty) in &f.params {
                     self.validate_type(ty, &f.origin, false)?;
@@ -619,7 +641,7 @@ impl Checker {
                 return Err(format!("E0103: duplicate parameter `{}`", name));
             }
             if let Some(Some(def_expr)) = f.default_params.get_mut(idx) {
-                let def_ty = self.check_expr_expected(def_expr, &env, &f.origin, Some(ty))?;
+                let def_ty = self.check_expr_expected(def_expr, &env, &f.origin, Some(ty), &f.ret)?;
                 if !ty_assignable(ty, &def_ty) {
                     self.mark_error_span(expr_span(def_expr));
                     return Err(format!(
@@ -729,7 +751,7 @@ impl Checker {
         enum_names: &HashSet<String>,
         tp_names: &HashSet<String>,
     ) -> Result<(), String> {
-        let mut rty = |t: &mut Ty| -> Result<(), String> {
+        let rty = |t: &mut Ty| -> Result<(), String> {
             let mut visiting = HashSet::new();
             *t = self.resolve_ty_with_aliases(t, alias_map, enum_names, &mut visiting)?;
             Self::mark_type_params(t, tp_names);
@@ -806,7 +828,7 @@ impl Checker {
         enum_names: &HashSet<String>,
         tp_names: &HashSet<String>,
     ) -> Result<(), String> {
-        let mut rty = |t: &mut Ty| -> Result<(), String> {
+        let rty = |t: &mut Ty| -> Result<(), String> {
             let mut visiting = HashSet::new();
             *t = self.resolve_ty_with_aliases(t, alias_map, enum_names, &mut visiting)?;
             Self::mark_type_params(t, tp_names);
@@ -1266,6 +1288,9 @@ impl Checker {
             origin: new_fn.origin.clone(),
         };
         if self.instantiated_fn_names.borrow_mut().insert(mangled.clone()) {
+            self.instantiated_fn_infos
+                .borrow_mut()
+                .insert(mangled.clone(), info.clone());
             self.instantiated_fns.borrow_mut().push(new_fn);
         }
         Ok((mangled, info))
@@ -2503,45 +2528,11 @@ impl Checker {
                 }
                 Ok(result_ty.unwrap())
             }
-            Expr::EnumVariant {
-                enum_name,
-                variant,
-                tag,
-            } => {
-                let info = self
-                    .enums
-                    .get(enum_name)
-                    .ok_or_else(|| format!("E0308: unknown enum `{}`", enum_name))?;
-                if info.vis == Vis::Private && info.origin != origin {
-                    return Err(format!("E0301: enum `{}` is private", enum_name));
-                }
-                if info.variants.get(variant) != Some(tag) {
-                    return Err(format!(
-                        "E0308: unknown enum variant `{}::{}`",
-                        enum_name, variant
-                    ));
-                }
-                Ok(Ty::Enum(enum_name.clone()))
-            }
             Expr::Int(_) => Ok(Ty::I64),
             Expr::Float(_) => Ok(Ty::F64),
             Expr::Bool(_) => Ok(Ty::Bool),
             Expr::Null => Ok(Ty::Option(Box::new(Ty::Void))),
             Expr::Str(_) => Ok(Ty::Str),
-            Expr::Some(inner) => {
-                let inner_ty = self.check_expr(inner, env, origin)?;
-                if !matches!(
-                    inner_ty,
-                    Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Enum(_)
-                ) {
-                    return Err(format!(
-                        "E0308: Option does not support payload type {:?}",
-                        inner_ty
-                    ));
-                }
-                Ok(Ty::Option(Box::new(inner_ty)))
-            }
-            Expr::None => Ok(Ty::Option(Box::new(Ty::Void))),
             Expr::Array(items) => {
                 if items.is_empty() {
                     if let Some(Ty::List(inner)) = expected {
@@ -2552,7 +2543,7 @@ impl Checker {
                 let mut elem_ty: Option<Ty> = None;
                 let mut mixed = false;
                 for item in items {
-                    match strip_located(item) {
+                    match strip_located_mut(item) {
                         Expr::Spread(inner) => {
                             let st = self.check_expr(inner, env, origin)?;
                             let inner_elem = match st {
@@ -2573,8 +2564,8 @@ impl Checker {
                                 elem_ty = Some(inner_elem);
                             }
                         }
-                        _ => {
-                            let t = self.check_expr(item, env, origin)?;
+                        other_item => {
+                            let t = self.check_expr(other_item, env, origin)?;
                             if t == Ty::Void {
                                 self.mark_error_span(expr_span(item));
                                 return Err("E0308: list elements cannot have type void".into());
@@ -2754,7 +2745,7 @@ impl Checker {
                             name, field
                         ));
                     }
-                    if seen.insert(field, ()).is_some() {
+                    if seen.insert(field.clone(), ()).is_some() {
                         self.mark_error_span(expr_span(expr));
                         return Err(format!(
                             "E0308: field `{}` is initialized more than once",
@@ -3187,7 +3178,7 @@ impl Checker {
 
                 match method.as_str() {
                     "push" | "contains" => {
-                        let arg_ty = self.check_expr(&args[0], env, origin)?;
+                        let arg_ty = self.check_expr(&mut args[0], env, origin)?;
                         if !ty_assignable(&elem_ty, &arg_ty) {
                             self.mark_error_span(expr_span(&args[0]));
                             return Err(format!(
@@ -3197,17 +3188,17 @@ impl Checker {
                         }
                     }
                     "remove" => {
-                        if self.check_expr(&args[0], env, origin)? != Ty::I64 {
+                        if self.check_expr(&mut args[0], env, origin)? != Ty::I64 {
                             self.mark_error_span(expr_span(&args[0]));
                             return Err("E0308: `remove()` index must have type i64".into());
                         }
                     }
                     "insert" => {
-                        if self.check_expr(&args[0], env, origin)? != Ty::I64 {
+                        if self.check_expr(&mut args[0], env, origin)? != Ty::I64 {
                             self.mark_error_span(expr_span(&args[0]));
                             return Err("E0308: `insert()` index must have type i64".into());
                         }
-                        let val_ty = self.check_expr(&args[1], env, origin)?;
+                        let val_ty = self.check_expr(&mut args[1], env, origin)?;
                         if !ty_assignable(&elem_ty, &val_ty) {
                             self.mark_error_span(expr_span(&args[1]));
                             return Err(format!(
@@ -3259,6 +3250,239 @@ impl Checker {
                     }
                     return Ok(Ty::Void);
                 }
+                // Project 41: Math Library
+                if matches!(n.as_str(), "sqrt" | "sin" | "cos" | "tan" | "floor" | "ceil" | "fabs") {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(format!("E0308: `{}` expects 1 positional numeric argument", n));
+                    }
+                    let at = self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::F64), fn_ret)?;
+                    if !matches!(at, Ty::F64 | Ty::I64) {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `{}` expects f64 or i64, got {:?}", n, at));
+                    }
+                    return Ok(Ty::F64);
+                }
+                if n == "pow" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `pow` expects 2 positional numeric arguments".into());
+                    }
+                    for a in args.iter_mut() {
+                        let at = self.check_expr_expected(&mut a.value, env, origin, Some(&Ty::F64), fn_ret)?;
+                        if !matches!(at, Ty::F64 | Ty::I64) {
+                            self.mark_error_span(expr_span(&a.value));
+                            return Err(format!("E0308: `pow` expects f64 or i64, got {:?}", at));
+                        }
+                    }
+                    return Ok(Ty::F64);
+                }
+                // Project 42: Random Library
+                if n == "rand_seed" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0308: `rand_seed` expects 1 positional i64 argument".into());
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::I64), fn_ret)? != Ty::I64 {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `rand_seed` expects i64".into());
+                    }
+                    return Ok(Ty::Void);
+                }
+                if n == "rand_int" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `rand_int` expects 2 positional i64 arguments (min, max)".into());
+                    }
+                    for a in args.iter_mut() {
+                        if self.check_expr_expected(&mut a.value, env, origin, Some(&Ty::I64), fn_ret)? != Ty::I64 {
+                            self.mark_error_span(expr_span(&a.value));
+                            return Err("E0308: `rand_int` arguments must be i64".into());
+                        }
+                    }
+                    return Ok(Ty::I64);
+                }
+                if n == "rand_float" {
+                    if !args.is_empty() {
+                        return Err("E0308: `rand_float` expects 0 arguments".into());
+                    }
+                    return Ok(Ty::F64);
+                }
+                // Project 43: File System Library
+                if n == "fs_read" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0308: `fs_read` expects 1 positional str argument".into());
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `fs_read` path must be str".into());
+                    }
+                    return Ok(Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)));
+                }
+                if n == "fs_write" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `fs_write` expects 2 positional str arguments (path, content)".into());
+                    }
+                    for a in args.iter_mut() {
+                        if self.check_expr_expected(&mut a.value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                            self.mark_error_span(expr_span(&a.value));
+                            return Err("E0308: `fs_write` arguments must be str".into());
+                        }
+                    }
+                    return Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::Str)));
+                }
+                if matches!(n.as_str(), "fs_exists" | "fs_remove" | "fs_mkdir") {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(format!("E0308: `{}` expects 1 positional str argument", n));
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `{}` path must be str", n));
+                    }
+                    return Ok(Ty::Bool);
+                }
+                // Project 44: JSON Library
+                if n == "json_get_str" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `json_get_str` expects 2 positional str arguments (json, key)".into());
+                    }
+                    for a in args.iter_mut() {
+                        if self.check_expr_expected(&mut a.value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                            return Err("E0308: `json_get_str` arguments must be str".into());
+                        }
+                    }
+                    return Ok(Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)));
+                }
+                if n == "json_get_int" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `json_get_int` expects 2 positional str arguments (json, key)".into());
+                    }
+                    for a in args.iter_mut() {
+                        if self.check_expr_expected(&mut a.value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                            return Err("E0308: `json_get_int` arguments must be str".into());
+                        }
+                    }
+                    return Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::Str)));
+                }
+                if n == "json_get_bool" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `json_get_bool` expects 2 positional str arguments (json, key)".into());
+                    }
+                    for a in args.iter_mut() {
+                        if self.check_expr_expected(&mut a.value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                            return Err("E0308: `json_get_bool` arguments must be str".into());
+                        }
+                    }
+                    return Ok(Ty::Result(Box::new(Ty::Bool), Box::new(Ty::Str)));
+                }
+                if n == "json_stringify_kv" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `json_stringify_kv` expects 2 positional str arguments (key, val)".into());
+                    }
+                    for a in args.iter_mut() {
+                        if self.check_expr_expected(&mut a.value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                            return Err("E0308: `json_stringify_kv` arguments must be str".into());
+                        }
+                    }
+                    return Ok(Ty::Str);
+                }
+                // Project 45: String Formatting
+                if n == "format" {
+                    if args.is_empty() || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `format` expects at least 1 positional format string argument".into());
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `format` first argument must be str".into());
+                    }
+                    for a in args.iter_mut().skip(1) {
+                        let at = self.check_expr_expected(&mut a.value, env, origin, None, fn_ret)?;
+                        if !matches!(at, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
+                            self.mark_error_span(expr_span(&a.value));
+                            return Err(format!("E0308: `format` argument must be i64, f64, bool, or str, got {:?}", at));
+                        }
+                    }
+                    return Ok(Ty::Str);
+                }
+                // Project 46: HashMap
+                if n == "map_new" {
+                    if !args.is_empty() {
+                        return Err("E0308: `map_new` expects 0 arguments".into());
+                    }
+                    return Ok(Ty::HashMap);
+                }
+                if n == "map_set" {
+                    if args.len() != 3 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `map_set` expects 3 positional arguments (map, key, value)".into());
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::HashMap), fn_ret)? != Ty::HashMap {
+                        return Err("E0308: `map_set` first argument must be HashMap".into());
+                    }
+                    if self.check_expr_expected(&mut args[1].value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                        return Err("E0308: `map_set` key must be str".into());
+                    }
+                    if self.check_expr_expected(&mut args[2].value, env, origin, Some(&Ty::I64), fn_ret)? != Ty::I64 {
+                        return Err("E0308: `map_set` value must be i64".into());
+                    }
+                    return Ok(Ty::Void);
+                }
+                if n == "map_get" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err("E0308: `map_get` expects 2 positional arguments (map, key)".into());
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::HashMap), fn_ret)? != Ty::HashMap {
+                        return Err("E0308: `map_get` first argument must be HashMap".into());
+                    }
+                    if self.check_expr_expected(&mut args[1].value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                        return Err("E0308: `map_get` key must be str".into());
+                    }
+                    return Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::Str)));
+                }
+                if n == "map_has" || n == "map_remove" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err(format!("E0308: `{}` expects 2 positional arguments (map, key)", n));
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::HashMap), fn_ret)? != Ty::HashMap {
+                        return Err(format!("E0308: `{}` first argument must be HashMap", n));
+                    }
+                    if self.check_expr_expected(&mut args[1].value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                        return Err(format!("E0308: `{}` key must be str", n));
+                    }
+                    return Ok(Ty::Bool);
+                }
+                if n == "map_len" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0308: `map_len` expects 1 positional HashMap argument".into());
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::HashMap), fn_ret)? != Ty::HashMap {
+                        return Err("E0308: `map_len` argument must be HashMap".into());
+                    }
+                    return Ok(Ty::I64);
+                }
+                // Project 47: HashSet
+                if n == "set_new" {
+                    if !args.is_empty() {
+                        return Err("E0308: `set_new` expects 0 arguments".into());
+                    }
+                    return Ok(Ty::HashSet);
+                }
+                if n == "set_insert" || n == "set_contains" || n == "set_remove" {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err(format!("E0308: `{}` expects 2 positional arguments (set, value)", n));
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::HashSet), fn_ret)? != Ty::HashSet {
+                        return Err(format!("E0308: `{}` first argument must be HashSet", n));
+                    }
+                    if self.check_expr_expected(&mut args[1].value, env, origin, Some(&Ty::Str), fn_ret)? != Ty::Str {
+                        return Err(format!("E0308: `{}` value must be str", n));
+                    }
+                    return Ok(Ty::Bool);
+                }
+                if n == "set_len" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0308: `set_len` expects 1 positional HashSet argument".into());
+                    }
+                    if self.check_expr_expected(&mut args[0].value, env, origin, Some(&Ty::HashSet), fn_ret)? != Ty::HashSet {
+                        return Err("E0308: `set_len` argument must be HashSet".into());
+                    }
+                    return Ok(Ty::I64);
+                }
                 if n == "print" || n == "println" || n == "write" {
                     if args.len() != 1 || args[0].name.is_some() || args[0].spread {
                         return Err(format!("E0308: `{}` expects exactly one positional argument", n));
@@ -3306,6 +3530,7 @@ impl Checker {
                     .fns
                     .get(n)
                     .cloned()
+                    .or_else(|| self.instantiated_fn_infos.borrow().get(n).cloned())
                     .ok_or_else(|| format!("E0101: undefined function `{}`", n))?;
                 if info.vis == Vis::Private
                     && info.origin != origin
@@ -3342,8 +3567,8 @@ impl Checker {
                             fixed_count
                         ));
                     }
-                    for (arg, param) in args[..fixed_count].iter().zip(&info.params) {
-                        let t = self.check_expr(&arg.value, env, origin)?;
+                    for (arg, param) in args[..fixed_count].iter_mut().zip(&info.params) {
+                        let t = self.check_expr_expected(&mut arg.value, env, origin, Some(param), fn_ret)?;
                         if &t != param {
                             self.mark_error_span(expr_span(&arg.value));
                             return Err(format!(
@@ -3352,8 +3577,8 @@ impl Checker {
                             ));
                         }
                     }
-                    let spread_arg = &args[fixed_count];
-                    let spread_ty = self.check_expr(&spread_arg.value, env, origin)?;
+                    let spread_arg = &mut args[fixed_count];
+                    let spread_ty = self.check_expr(&mut spread_arg.value, env, origin)?;
                     let spread_elem = match spread_ty {
                         Ty::List(inner) => *inner,
                         _ => {
@@ -3379,7 +3604,7 @@ impl Checker {
                 let mut seen_named = false;
                 let mut pos_idx = 0usize;
 
-                for arg in args {
+                for arg in args.iter_mut() {
                     if let Some(ref arg_name) = arg.name {
                         seen_named = true;
                         let Some(idx) = info.param_names.iter().position(|p| p == arg_name) else {
@@ -3396,7 +3621,7 @@ impl Checker {
                                 arg_name, n
                             ));
                         }
-                        let t = self.check_expr(&arg.value, env, origin)?;
+                        let t = self.check_expr_expected(&mut arg.value, env, origin, Some(&info.params[idx]), fn_ret)?;
                         if !ty_assignable(&info.params[idx], &t) {
                             self.mark_error_span(expr_span(&arg.value));
                             return Err(format!(
@@ -3421,7 +3646,7 @@ impl Checker {
                                 args.len()
                             ));
                         }
-                        let t = self.check_expr(&arg.value, env, origin)?;
+                        let t = self.check_expr_expected(&mut arg.value, env, origin, Some(&info.params[pos_idx]), fn_ret)?;
                         if !ty_assignable(&info.params[pos_idx], &t) {
                             self.mark_error_span(expr_span(&arg.value));
                             return Err(format!(

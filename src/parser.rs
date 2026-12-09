@@ -779,6 +779,7 @@ impl Parser {
                         }))
                     }
                     other => {
+                        let other = other.clone();
                         self.error_span = Some(self.current_span());
                         Err(format!(
                             "expected `loop`, `while`, or `for` after label `'{}` , got {:?}",
@@ -1699,7 +1700,7 @@ impl Parser {
                     self.error_span = saved_err;
                 }
 
-                if name == "py" {
+                if name == "py" && *self.peek() == Tok::Dot {
                     self.eat(&Tok::Dot)?;
                     let module = self.ident()?;
                     self.eat(&Tok::Dot)?;
@@ -1799,14 +1800,7 @@ impl Parser {
                     }
                     self.eat(&Tok::RParen)?;
                     let end = self.last_span.unwrap_or(token_span).end;
-                    let call = if name == "Some" {
-                        if args.len() != 1 {
-                            return Err("Some() expects exactly one argument".into());
-                        }
-                        Expr::Some(Box::new(args.into_iter().next().unwrap()))
-                    } else {
-                        Expr::Call(name, args)
-                    };
+                    let call = Expr::Call(name, args);
                     Ok(located(
                         located(call, token_span),
                         Span {
