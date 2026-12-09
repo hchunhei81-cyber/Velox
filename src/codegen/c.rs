@@ -12,11 +12,7 @@ struct CLoopFrame {
 pub struct CEmitter {
     out: String,
     fn_ret: HashMap<String, Ty>,
-<<<<<<< HEAD
-    fn_defaults: HashMap<String, Vec<Option<Expr>>>,
-=======
     fn_defs: HashMap<String, Vec<(String, Ty, Option<Expr>)>>,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     var_ty: HashMap<String, Ty>, // Local variable types in the current function
     struct_fields: HashMap<String, HashMap<String, Ty>>,
     enum_defs: HashMap<String, EnumDef>,
@@ -33,11 +29,7 @@ impl CEmitter {
         Self {
             out: String::new(),
             fn_ret: HashMap::new(),
-<<<<<<< HEAD
-            fn_defaults: HashMap::new(),
-=======
             fn_defs: HashMap::new(),
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             var_ty: HashMap::new(),
             struct_fields: HashMap::new(),
             enum_defs: HashMap::new(),
@@ -59,11 +51,6 @@ impl CEmitter {
             .collect();
 
         self.out
-<<<<<<< HEAD
-            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n\n");
-        self.out.push_str("typedef const char* velox_str;\n\n");
-        self.out.push_str("typedef struct { bool is_some; union { int64_t i64; double f64; bool boolean; velox_str str; } value; } velox_option;\n\n");
-=======
             .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n\n");
         self.out.push_str("typedef const char* velox_str;\n");
         self.out.push_str(
@@ -78,7 +65,6 @@ impl CEmitter {
         self.out.push_str(
             "static int64_t velox_range_len(velox_range r) { if (r.inclusive) { return r.end >= r.start ? (r.end - r.start + 1) : 0; } return r.end > r.start ? (r.end - r.start) : 0; }\n\n",
         );
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         self.out.push_str(
             r#"
 #include <string.h>
@@ -721,9 +707,6 @@ static double velox_py_call_f64(const char *module_name,
         // Register return types and parameter metadata
         for f in &p.fns {
             self.fn_ret.insert(f.name.clone(), f.ret.clone());
-<<<<<<< HEAD
-            self.fn_defaults.insert(f.name.clone(), f.defaults.clone());
-=======
             let meta: Vec<(String, Ty, Option<Expr>)> = f
                 .params
                 .iter()
@@ -734,7 +717,6 @@ static double velox_py_call_f64(const char *module_name,
                 })
                 .collect();
             self.fn_defs.insert(f.name.clone(), meta);
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         }
         for (name, ret) in [
             ("read_file", Ty::Str),
@@ -1373,11 +1355,6 @@ static double velox_py_call_f64(const char *module_name,
     fn expr_ty(&self, e: &Expr) -> Ty {
         match e {
             Expr::Located(inner, _) => self.expr_ty(inner),
-<<<<<<< HEAD
-            Expr::Some(inner) => Ty::Option(Box::new(self.expr_ty(inner))),
-            Expr::None => Ty::Option(Box::new(Ty::Void)),
-            Expr::Ternary(_, yes, _) => self.expr_ty(yes),
-=======
             Expr::Ok(inner) => Ty::Result(Box::new(self.expr_ty(inner)), Box::new(Ty::Void)),
             Expr::Err(inner) => Ty::Result(Box::new(Ty::Void), Box::new(self.expr_ty(inner))),
             Expr::Ref(inner) => Ty::Ref(Box::new(self.expr_ty(inner))),
@@ -1426,7 +1403,6 @@ static double velox_py_call_f64(const char *module_name,
                     yt
                 }
             }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             Expr::Match(_, arms) => arms
                 .first()
                 .map(|arm| self.expr_ty(&arm.value))
@@ -1439,22 +1415,6 @@ static double velox_py_call_f64(const char *module_name,
             Expr::Not(_) => Ty::Bool,
             Expr::Neg(inner) => self.expr_ty(inner),
             Expr::Str(_) => Ty::Str,
-<<<<<<< HEAD
-            Expr::Array(_) => Ty::ArrayI64,
-            Expr::Index(_, _) => Ty::I64,
-            Expr::Slice(_, _, _) => Ty::Str,
-            Expr::Var(n) => self.var_ty.get(n).cloned().unwrap_or(Ty::I64),
-            Expr::MethodCall(receiver, method, _) if method == "unwrap" => {
-                match self.expr_ty(receiver) {
-                    Ty::Option(inner) => *inner,
-                    _ => Ty::I64,
-                }
-            }
-            Expr::MethodCall(_, method, _) => match method.as_str() {
-                "contains" => Ty::Bool,
-                "push" => Ty::Void,
-                "pop" | "len" => Ty::I64,
-=======
             Expr::Array(items) => {
                 if items.is_empty() {
                     return Ty::List(Box::new(Ty::I64));
@@ -1489,7 +1449,6 @@ static double velox_py_call_f64(const char *module_name,
             }
             Expr::Index(base, _) => match self.expr_ty(base) {
                 Ty::List(inner) => *inner,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 _ => Ty::I64,
             },
             Expr::Slice(base, _, _, _) => match self.expr_ty(base) {
@@ -1698,28 +1657,11 @@ static double velox_py_call_f64(const char *module_name,
                 let mvar = format!("velox_match_value_{}", self.temp_counter);
                 self.temp_counter += 1;
                 let mut fallback = "0".to_string();
-<<<<<<< HEAD
-                for (pattern, value) in arms.iter().rev() {
-                    let branch = self.expr(value);
-                    match pattern {
-                        MatchPattern::Int(n) => {
-                            fallback =
-                                format!("(velox_match_value == {} ? {} : {})", n, branch, fallback)
-                        }
-                        MatchPattern::EnumVariant { tag, .. } => {
-                            fallback = format!(
-                                "(velox_match_value == {} ? {} : {})",
-                                tag, branch, fallback
-                            )
-                        }
-                        MatchPattern::Wildcard => fallback = branch,
-=======
 
                 for arm in arms.iter().rev() {
                     let saved = self.var_ty.clone();
                     if let MatchPattern::Bind(ref name) = arm.pattern {
                         self.var_ty.insert(name.clone(), Ty::I64);
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     }
                     let branch = self.expr(&arm.value);
                     let guard_expr = arm.guard.as_ref().map(|g| self.expr(g));
@@ -2081,33 +2023,7 @@ static double velox_py_call_f64(const char *module_name,
                 )
             }
             Expr::MethodCall(receiver, method, args) => {
-<<<<<<< HEAD
-                if method == "unwrap" {
-                    let field = match self.expr_ty(receiver) {
-                        Ty::Option(inner) => match *inner {
-                            Ty::I64 | Ty::Enum(_) => "i64",
-                            Ty::F64 => "f64",
-                            Ty::Bool => "boolean",
-                            Ty::Str => "str",
-                            other => {
-                                self.error =
-                                    Some(format!("unsupported Option payload type: {:?}", other));
-                                "i64"
-                            }
-                        },
-                        _ => "i64",
-                    };
-                    let value = self.expr(receiver);
-                    let temp = format!("velox_option_tmp_{}", self.temp_counter);
-                    self.temp_counter += 1;
-                    return format!(
-                        "({{ velox_option {} = {}; if (!{}.is_some) velox_runtime_fail(\"called unwrap on None\"); {}.value.{}; }})",
-                        temp, value, temp, temp, field
-                    );
-                }
-=======
                 let recv_ty = self.expr_ty(receiver);
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 let handle = self.expr(receiver);
                 if recv_ty == Ty::Range {
                     return match method.as_str() {
@@ -2200,16 +2116,6 @@ static double velox_py_call_f64(const char *module_name,
                         _ => format!("(void)({})", value),
                     };
                 }
-<<<<<<< HEAD
-                let mut a: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
-                if let Some(defaults) = self.fn_defaults.get(n).cloned() {
-                    for default in defaults.iter().skip(args.len()) {
-                        if let Some(value) = default {
-                            a.push(self.expr(value));
-                        }
-                    }
-                }
-=======
 
                 if args.iter().any(|a| a.spread) {
                     let fixed_count = args.len() - 1;
@@ -2315,7 +2221,6 @@ static double velox_py_call_f64(const char *module_name,
                 } else {
                     args.iter().map(|a| self.expr(&a.value)).collect()
                 };
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 format!("{}({})", self.c_fn_name(n), a.join(", "))
             }
         }
@@ -2762,13 +2667,9 @@ fn list_suffix(elem_ty: &Ty) -> &'static str {
 
 fn c_ty(t: &Ty) -> String {
     match t {
-<<<<<<< HEAD
-        Ty::I64 | Ty::ArrayI64 | Ty::Enum(_) => "int64_t".into(),
-=======
         Ty::I64 | Ty::List(_) => "int64_t".into(),
         Ty::Range => "velox_range".into(),
         Ty::Option(inner) => option_c_name(inner),
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         Ty::F64 => "double".into(),
         Ty::Bool => "bool".into(),
         Ty::Str => "velox_str".into(),
@@ -3036,16 +2937,11 @@ fn count_parallel_reads(
             count_parallel_reads(start, outer, locals, access);
             count_parallel_reads(end, outer, locals, access);
         }
-<<<<<<< HEAD
-        Expr::Some(inner) => count_parallel_reads(inner, outer, locals, access),
-        Expr::Array(items) => {
-=======
         Expr::Range { start, end, .. } => {
             count_parallel_reads(start, outer, locals, access);
             count_parallel_reads(end, outer, locals, access);
         }
         Expr::Array(items) | Expr::Tuple(items) => {
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             for item in items {
                 count_parallel_reads(item, outer, locals, access);
             }
@@ -3056,16 +2952,7 @@ fn count_parallel_reads(
                 count_parallel_reads(e, outer, locals, access);
             }
         }
-<<<<<<< HEAD
-        Expr::Int(_)
-        | Expr::Float(_)
-        | Expr::Bool(_)
-        | Expr::Str(_)
-        | Expr::None
-        | Expr::EnumVariant { .. } => {}
-=======
         Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Null | Expr::Str(_) => {}
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     }
 }
 
@@ -3145,15 +3032,10 @@ fn count_var_occurrences(expr: &Expr, target: &str) -> usize {
                 + count_var_occurrences(start, target)
                 + count_var_occurrences(end, target)
         }
-<<<<<<< HEAD
-        Expr::Some(inner) => count_var_occurrences(inner, target),
-        Expr::Array(items) => items
-=======
         Expr::Range { start, end, .. } => {
             count_var_occurrences(start, target) + count_var_occurrences(end, target)
         }
         Expr::Array(items) | Expr::Tuple(items) => items
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             .iter()
             .map(|item| count_var_occurrences(item, target))
             .sum(),
@@ -3162,16 +3044,7 @@ fn count_var_occurrences(expr: &Expr, target: &str) -> usize {
             .iter()
             .map(|(_, e)| count_var_occurrences(e, target))
             .sum(),
-<<<<<<< HEAD
-        Expr::Int(_)
-        | Expr::Float(_)
-        | Expr::Bool(_)
-        | Expr::Str(_)
-        | Expr::None
-        | Expr::EnumVariant { .. } => 0,
-=======
         Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Null | Expr::Str(_) => 0,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     }
 }
 

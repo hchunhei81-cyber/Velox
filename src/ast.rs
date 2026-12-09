@@ -13,11 +13,6 @@ pub enum Ty {
     Void,
     Any,
     Struct(String),
-<<<<<<< HEAD
-    Enum(String),
-    ArrayI64,
-    Option(Box<Ty>),
-=======
     GenericStruct(String, Vec<Ty>),
     Enum(String),
     List(Box<Ty>),
@@ -29,7 +24,6 @@ pub enum Ty {
     Ref(Box<Ty>),
     MutRef(Box<Ty>),
     TypeParam(String),
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,19 +110,9 @@ pub enum Expr {
     Var(String),
     Bin(Box<Expr>, BinOp, Box<Expr>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
-<<<<<<< HEAD
-    Match(Box<Expr>, Vec<(MatchPattern, Expr)>),
-    EnumVariant {
-        enum_name: String,
-        variant: String,
-        tag: i64,
-    },
-    Call(String, Vec<Expr>),
-=======
     Match(Box<Expr>, Vec<MatchArm>),
     Call(String, Vec<CallArg>),
     GenericCall(String, Vec<Ty>, Vec<CallArg>),
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     PythonCall {
         module: String,
         function: String,
@@ -248,11 +232,7 @@ pub struct FnDef {
     pub is_extern: bool, // Marks an FFI function
     pub type_params: Vec<GenericParam>,
     pub params: Vec<(String, Ty)>,
-<<<<<<< HEAD
-    pub defaults: Vec<Option<Expr>>,
-=======
     pub default_params: Vec<Option<Expr>>,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     pub ret: Ty,
     pub body: Vec<Stmt>,
 }
@@ -267,55 +247,7 @@ pub struct StructDef {
 }
 
 #[derive(Debug, Clone)]
-<<<<<<< HEAD
-=======
-pub struct TypeAliasDef {
-    pub name: String,
-    pub vis: Vis,
-    pub origin: String,
-    pub ty: Ty,
-}
-
-#[derive(Debug, Clone)]
-pub struct TraitMethodSig {
-    pub name: String,
-    pub params: Vec<(String, Ty)>,
-    pub ret: Ty,
-}
-
-#[derive(Debug, Clone)]
-pub struct TraitDef {
-    pub name: String,
-    pub vis: Vis,
-    pub origin: String,
-    pub methods: Vec<TraitMethodSig>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ImplDef {
-    pub trait_name: Option<String>,
-    pub target_name: String,
-    pub origin: String,
-    pub methods: Vec<FnDef>,
-}
-
-#[derive(Debug, Clone)]
-pub struct EnumVariant {
-    pub name: String,
-    pub fields: Vec<Ty>,
-}
-
-#[derive(Debug, Clone)]
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
-pub struct EnumDef {
-    pub name: String,
-    pub vis: Vis,
-    pub origin: String,
-<<<<<<< HEAD
-    pub variants: Vec<String>,
-=======
     pub variants: Vec<EnumVariant>,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
 }
 
 #[derive(Debug, Clone)]

@@ -8,11 +8,7 @@ pub struct Parser {
     last_span: Option<Span>,
     error_span: Option<Span>,
     condition_depth: usize,
-<<<<<<< HEAD
-    enums: std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
-=======
     struct_names: HashSet<String>,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
 }
 
 impl Parser {
@@ -48,11 +44,7 @@ impl Parser {
             last_span: None,
             error_span: None,
             condition_depth: 0,
-<<<<<<< HEAD
-            enums: std::collections::HashMap::new(),
-=======
             struct_names,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         }
     }
 
@@ -232,16 +224,6 @@ impl Parser {
                 "bool" => Ok(Ty::Bool),
                 "str" => Ok(Ty::Str),
                 "void" => Ok(Ty::Void),
-<<<<<<< HEAD
-                "Option" => {
-                    self.eat(&Tok::Lt)?;
-                    let inner = self.ty()?;
-                    self.eat(&Tok::Gt)?;
-                    Ok(Ty::Option(Box::new(inner)))
-                }
-                _ if self.enums.contains_key(&s) => Ok(Ty::Enum(s)),
-                _ => Ok(Ty::Struct(s)),
-=======
                 "any" => Ok(Ty::Any),
                 "Range" => Ok(Ty::Range),
                 "Result" => {
@@ -266,7 +248,6 @@ impl Parser {
                         Ok(Ty::Struct(s))
                     }
                 }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             },
             t => {
                 self.error_span = self.last_span;
@@ -278,14 +259,10 @@ impl Parser {
     pub fn program(&mut self) -> Result<Program, String> {
         let mut fns = Vec::new();
         let mut structs = Vec::new();
-<<<<<<< HEAD
-        let mut enum_defs = Vec::new();
-=======
         let mut type_aliases = Vec::new();
         let mut traits = Vec::new();
         let mut impls = Vec::new();
         let mut enums = Vec::new();
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         let mut python_imports = Vec::new();
         while *self.peek() != Tok::Eof {
             if matches!(self.peek(), Tok::Ident(s) if s == "import") {
@@ -314,59 +291,6 @@ impl Parser {
                 _ => Vis::Private,
             };
 
-<<<<<<< HEAD
-            if *self.peek() == Tok::Enum {
-                self.bump();
-                let enum_name = self.ident()?;
-                if self.enums.contains_key(&enum_name) {
-                    return Err(format!("duplicate enum `{}`", enum_name));
-                }
-                self.eat(&Tok::LBrace)?;
-                let mut variants = std::collections::HashMap::new();
-                let mut variant_names = Vec::new();
-                let mut tag = 0i64;
-                while *self.peek() != Tok::RBrace {
-                    let variant = self.ident()?;
-                    if variants.insert(variant.clone(), tag).is_some() {
-                        return Err(format!("duplicate variant `{}::{}`", enum_name, variant));
-                    }
-                    variant_names.push(variant);
-                    tag += 1;
-                    if *self.peek() == Tok::Comma {
-                        self.bump();
-                    } else if *self.peek() != Tok::RBrace {
-                        return Err("expected `,` or `}` in enum".into());
-                    }
-                }
-                self.eat(&Tok::RBrace)?;
-                if variants.is_empty() {
-                    return Err(format!(
-                        "enum `{}` must have at least one variant",
-                        enum_name
-                    ));
-                }
-                self.enums.insert(enum_name.clone(), variants);
-                enum_defs.push(EnumDef {
-                    name: enum_name,
-                    vis,
-                    origin: String::new(),
-                    variants: variant_names,
-                });
-            } else if *self.peek() == Tok::Struct {
-                self.bump();
-                let name = self.ident()?;
-                self.eat(&Tok::LBrace)?;
-                let mut fields = Vec::new();
-                while *self.peek() != Tok::RBrace {
-                    let field = self.ident()?;
-                    self.eat(&Tok::Colon)?;
-                    let ty = self.ty()?;
-                    fields.push((field, ty));
-                    if *self.peek() == Tok::Comma || *self.peek() == Tok::Semi {
-                        self.bump();
-                    } else if *self.peek() != Tok::RBrace {
-                        return Err("expected `,` or `}` in struct".into());
-=======
             match self.peek() {
                 Tok::Struct => {
                     self.bump();
@@ -384,7 +308,6 @@ impl Parser {
                         } else if *self.peek() != Tok::RBrace {
                             return Err("expected `,` or `}` in struct".into());
                         }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     }
                     self.eat(&Tok::RBrace)?;
                     structs.push(StructDef {
@@ -542,14 +465,10 @@ impl Parser {
         Ok(Program {
             fns,
             structs,
-<<<<<<< HEAD
-            enums: enum_defs,
-=======
             type_aliases,
             traits,
             impls,
             enums,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             python_imports,
         })
     }
@@ -560,27 +479,6 @@ impl Parser {
         let type_params = self.type_params_decl()?;
         self.eat(&Tok::LParen)?;
         let mut params = Vec::new();
-<<<<<<< HEAD
-        let mut defaults = Vec::new();
-        let mut saw_default = false;
-        if *self.peek() != Tok::RParen {
-            loop {
-                let p = self.ident()?;
-                self.eat(&Tok::Colon)?;
-                let t = self.ty()?;
-                let default = if *self.peek() == Tok::Eq {
-                    self.bump();
-                    saw_default = true;
-                    Some(self.expr()?)
-                } else {
-                    if saw_default {
-                        return Err("required parameters cannot follow default parameters".into());
-                    }
-                    None
-                };
-                params.push((p, t));
-                defaults.push(default);
-=======
         let mut default_params = Vec::new();
         let mut seen_default = false;
         if *self.peek() != Tok::RParen {
@@ -617,7 +515,6 @@ impl Parser {
                     params.push((p, t));
                     default_params.push(def);
                 }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 if *self.peek() == Tok::Comma {
                     self.bump();
                     if *self.peek() == Tok::RParen {
@@ -643,9 +540,6 @@ impl Parser {
             is_extern: false,
             type_params,
             params,
-<<<<<<< HEAD
-            defaults,
-=======
             default_params,
             ret,
             body,
@@ -707,7 +601,6 @@ impl Parser {
             type_params,
             params,
             default_params,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             ret,
             body,
         })
@@ -1043,17 +936,6 @@ impl Parser {
                         _ => Err("invalid increment/decrement target".into()),
                     }
                 } else {
-<<<<<<< HEAD
-                    if matches!(strip_located(&e), Expr::Match(_, _)) {
-                        if *self.peek() == Tok::Semi {
-                            self.bump();
-                        }
-                        Ok(Stmt::Expr(e))
-                    } else {
-                        self.eat(&Tok::Semi)?;
-                        Ok(Stmt::Expr(e))
-                    }
-=======
                     let is_block_expr = matches!(
                         strip_located(&e),
                         Expr::Loop { .. } | Expr::Switch(_, _) | Expr::Match(_, _)
@@ -1066,7 +948,6 @@ impl Parser {
                         self.eat(&Tok::Semi)?;
                     }
                     Ok(Stmt::Expr(e))
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 }
             }
         }
@@ -1561,34 +1442,11 @@ impl Parser {
                     let scrutinee = scrutinee_result?;
 
                     self.eat(&Tok::LBrace)?;
-<<<<<<< HEAD
-                    let mut arms: Vec<(MatchPattern, Expr)> = Vec::new();
-=======
                     let mut arms: Vec<MatchArm> = Vec::new();
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
 
                     while *self.peek() != Tok::RBrace {
                         let pattern = match self.bump() {
                             Tok::Int(n) => MatchPattern::Int(n),
-<<<<<<< HEAD
-                            Tok::Ident(ref name) if name == "_" => MatchPattern::Wildcard,
-                            Tok::Ident(enum_name) => {
-                                self.eat(&Tok::Colon)?;
-                                self.eat(&Tok::Colon)?;
-                                let variant = self.ident()?;
-                                let tag = self
-                                    .enums
-                                    .get(&enum_name)
-                                    .and_then(|variants| variants.get(&variant))
-                                    .copied()
-                                    .ok_or_else(|| {
-                                        format!("unknown enum variant `{}::{}`", enum_name, variant)
-                                    })?;
-                                MatchPattern::EnumVariant {
-                                    enum_name,
-                                    variant,
-                                    tag,
-=======
                             Tok::True => MatchPattern::Bool(true),
                             Tok::False => MatchPattern::Bool(false),
                             Tok::Str(s) => MatchPattern::Str(s),
@@ -1692,17 +1550,12 @@ impl Parser {
                                     }
                                 } else {
                                     MatchPattern::Bind(pname)
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                                 }
                             }
                             other => {
                                 self.error_span = self.last_span;
                                 return Err(format!(
-<<<<<<< HEAD
-                                    "expected integer, enum variant, or `_` in match, got {:?}",
-=======
                                     "expected pattern in match, got {:?}",
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                                     other
                                 ));
                             }
@@ -1742,32 +1595,6 @@ impl Parser {
                     ));
                 }
 
-<<<<<<< HEAD
-                if name == "None" {
-                    return Ok(located(Expr::None, token_span));
-                }
-
-                if *self.peek() == Tok::Colon {
-                    self.bump();
-                    self.eat(&Tok::Colon)?;
-                    let variant = self.ident()?;
-                    let tag = self
-                        .enums
-                        .get(&name)
-                        .and_then(|variants| variants.get(&variant))
-                        .copied()
-                        .ok_or_else(|| format!("unknown enum variant `{}::{}`", name, variant))?;
-                    return Ok(located(
-                        Expr::EnumVariant {
-                            enum_name: name,
-                            variant,
-                            tag,
-                        },
-                        token_span,
-                    ));
-                }
-
-=======
                 if *self.peek() == Tok::ColonColon {
                     self.bump();
                     let variant = self.ident()?;
@@ -1872,7 +1699,6 @@ impl Parser {
                     self.error_span = saved_err;
                 }
 
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 if name == "py" {
                     self.eat(&Tok::Dot)?;
                     let module = self.ident()?;

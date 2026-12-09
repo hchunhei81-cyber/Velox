@@ -33,18 +33,11 @@ pub fn generate_wrapper(libname: &str, fns: &[FfiFn]) -> String {
 
 fn argtype(t: &Ty) -> &'static str {
     match t {
-<<<<<<< HEAD
-        Ty::I64 | Ty::ArrayI64 | Ty::Enum(_) => "ctypes.c_int64",
-=======
         Ty::I64 | Ty::List(_) => "ctypes.c_int64",
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
         Ty::F64 => "ctypes.c_double",
         Ty::Bool => "ctypes.c_bool",
         Ty::Str => "ctypes.c_char_p",
         Ty::Void => "None",
-<<<<<<< HEAD
-        Ty::Struct(_) | Ty::Option(_) => "None",
-=======
         Ty::Struct(_)
         | Ty::GenericStruct(_, _)
         | Ty::Enum(_)
@@ -57,7 +50,6 @@ fn argtype(t: &Ty) -> &'static str {
         | Ty::MutRef(_)
         | Ty::TypeParam(_)
         | Ty::Any => "None",
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     }
 }
 fn restype(t: &Ty) -> &'static str {

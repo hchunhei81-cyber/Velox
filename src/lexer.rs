@@ -6,9 +6,6 @@ pub enum Tok {
     Str(String),
     Fn,
     Struct,
-<<<<<<< HEAD
-    Enum,
-=======
     Type,
     Trait,
     Impl,
@@ -16,7 +13,6 @@ pub enum Tok {
     Loop,
     Defer,
     Guard,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     Let,
     Mut,
     Return,
@@ -200,9 +196,6 @@ impl<'a> Lexer<'a> {
                 let kind = match s.as_str() {
                     "fn" => Tok::Fn,
                     "struct" => Tok::Struct,
-<<<<<<< HEAD
-                    "enum" => Tok::Enum,
-=======
                     "type" => Tok::Type,
                     "trait" => Tok::Trait,
                     "impl" => Tok::Impl,
@@ -210,7 +203,6 @@ impl<'a> Lexer<'a> {
                     "loop" => Tok::Loop,
                     "defer" => Tok::Defer,
                     "guard" => Tok::Guard,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     "let" => Tok::Let,
                     "mut" => Tok::Mut,
                     "return" => Tok::Return,

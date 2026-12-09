@@ -7,11 +7,7 @@ use std::collections::{HashMap, HashSet};
 struct FnInfo {
     param_names: Vec<String>,
     params: Vec<Ty>,
-<<<<<<< HEAD
-    defaults: Vec<Option<Expr>>,
-=======
     has_default: Vec<bool>,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     ret: Ty,
     vis: Vis,
     origin: String,
@@ -30,13 +26,6 @@ struct StructInfo {
     origin: String,
 }
 
-<<<<<<< HEAD
-#[derive(Clone)]
-struct EnumInfo {
-    variants: HashMap<String, i64>,
-    vis: Vis,
-    origin: String,
-=======
 fn collect_struct_deps(ty: &Ty, deps: &mut Vec<String>) {
     match ty {
         Ty::Struct(name) => deps.push(name.clone()),
@@ -178,7 +167,6 @@ fn infer_type_param(pattern: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>) {
         }
         _ => {}
     }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
 }
 
 fn validate_struct_cycles(structs: &[StructDef]) -> Result<(), String> {
@@ -238,9 +226,6 @@ struct LoopFrame {
 pub struct Checker {
     fns: HashMap<String, FnInfo>,
     structs: HashMap<String, StructInfo>,
-<<<<<<< HEAD
-    enums: HashMap<String, EnumInfo>,
-=======
     enums: HashMap<String, EnumDef>,
     traits: HashMap<String, TraitDef>,
     methods: HashMap<(String, String), String>,
@@ -250,7 +235,6 @@ pub struct Checker {
     instantiated_structs: RefCell<HashMap<String, StructDef>>,
     instantiated_fns: RefCell<Vec<FnDef>>,
     instantiated_fn_names: RefCell<HashSet<String>>,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
     python_imports: HashSet<String>,
     error_span: Cell<Option<Span>>,
     loop_depth: Cell<usize>,
@@ -298,11 +282,7 @@ impl Checker {
             FnInfo {
                 param_names: vec![],
                 params: vec![],
-<<<<<<< HEAD
-                defaults: vec![],
-=======
                 has_default: vec![],
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 ret: Ty::Void,
                 vis: Vis::Public,
                 origin: "<builtin>".into(),
@@ -313,11 +293,7 @@ impl Checker {
             FnInfo {
                 param_names: vec!["value".into()],
                 params: vec![Ty::Str],
-<<<<<<< HEAD
-                defaults: vec![None],
-=======
                 has_default: vec![false],
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 ret: Ty::Void,
                 vis: Vis::Public,
                 origin: "<builtin>".into(),
@@ -343,11 +319,7 @@ impl Checker {
             fns.insert(
                 name.into(),
                 FnInfo {
-<<<<<<< HEAD
-                    defaults: vec![None; params.len()],
-=======
                     param_names,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     params,
                     has_default,
                     ret,
@@ -361,50 +333,7 @@ impl Checker {
             fns,
             structs: HashMap::new(),
             enums: HashMap::new(),
-<<<<<<< HEAD
-=======
-            traits: HashMap::new(),
-            methods: HashMap::new(),
-            trait_impls: HashMap::new(),
-            generic_fns: HashMap::new(),
-            generic_structs: HashMap::new(),
-            instantiated_structs: RefCell::new(HashMap::new()),
-            instantiated_fns: RefCell::new(Vec::new()),
-            instantiated_fn_names: RefCell::new(HashSet::new()),
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
-            python_imports: HashSet::new(),
-            error_span: Cell::new(None),
-            loop_depth: Cell::new(0),
-            loop_stack: RefCell::new(Vec::new()),
-            in_defer: Cell::new(false),
-            parallel_depth: Cell::new(0),
-        }
-    }
-
-    pub fn last_error_span(&self) -> Option<Span> {
-        self.error_span.get()
-    }
-
-    fn mark_error_span(&self, span: Option<Span>) {
-        if self.error_span.get().is_none() {
-            self.error_span.set(span);
-        }
-    }
-
-    pub fn register_extern(&mut self, name: &str, params: Vec<Ty>, ret: Ty) -> Result<(), String> {
-        if self.fns.contains_key(name) {
-            return Err(format!("E0102: duplicate extern function `{}`", name));
-        }
-        let param_names = (0..params.len()).map(|i| format!("a{}", i)).collect();
-        let has_default = vec![false; params.len()];
-        self.fns.insert(
-            name.into(),
-            FnInfo {
-<<<<<<< HEAD
-                defaults: vec![None; params.len()],
-=======
                 param_names,
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 params,
                 has_default,
                 ret,
@@ -442,29 +371,6 @@ impl Checker {
             }
             self.python_imports.insert(module.clone());
         }
-<<<<<<< HEAD
-        for en in &p.enums {
-            if self.enums.contains_key(&en.name) || self.structs.contains_key(&en.name) {
-                return Err(format!("E0105: duplicate type name `{}`", en.name));
-            }
-            let variants = en
-                .variants
-                .iter()
-                .enumerate()
-                .map(|(tag, name)| (name.clone(), tag as i64))
-                .collect();
-            self.enums.insert(
-                en.name.clone(),
-                EnumInfo {
-                    variants,
-                    vis: en.vis,
-                    origin: en.origin.clone(),
-                },
-            );
-        }
-        for st in &p.structs {
-            if self.structs.contains_key(&st.name) || self.enums.contains_key(&st.name) {
-=======
 
         // 1. Register enums & type aliases, detect alias cycles, resolve all types in Program.
         let mut alias_map: HashMap<String, Ty> = HashMap::new();
@@ -507,7 +413,6 @@ impl Checker {
                 continue;
             }
             if self.structs.contains_key(&st.name) {
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 return Err(format!("E0105: duplicate struct `{}`", st.name));
             }
             let mut fields = HashMap::new();
@@ -625,68 +530,6 @@ impl Checker {
                 self.validate_type(ty, &st.origin, false)?;
             }
         }
-<<<<<<< HEAD
-        for f in &p.fns {
-            if f.is_extern
-                && (f.params.iter().any(|(_, ty)| matches!(ty, Ty::Option(_)))
-                    || matches!(f.ret, Ty::Option(_)))
-            {
-                return Err(format!(
-                    "E0308: Python FFI function '{}' cannot expose Option types",
-                    f.name
-                ));
-            }
-            if f.defaults.len() != f.params.len() {
-                return Err(format!(
-                    "E0308: invalid default parameter metadata for `{}`",
-                    f.name
-                ));
-            }
-            if f.is_extern && f.defaults.iter().any(Option::is_some) {
-                return Err(format!(
-                    "E0308: extern function `{}` cannot have default parameters",
-                    f.name
-                ));
-            }
-            let mut saw_default = false;
-            for ((name, ty), default) in f.params.iter().zip(&f.defaults) {
-                self.validate_type(ty, &f.origin, false)?;
-                if default.is_some() {
-                    saw_default = true;
-                } else if saw_default {
-                    return Err(format!(
-                        "E0308: required parameter `{}` follows a default parameter",
-                        name
-                    ));
-                }
-            }
-            self.validate_type(&f.ret, &f.origin, true)?;
-        }
-        for f in &p.fns {
-            if f.is_extern {
-                continue;
-            }
-            if let Some(prev) = self.fns.get(&f.name) {
-                return Err(format!(
-                    "E0102: function `{}` is defined more than once in `{}` and `{}`",
-                    f.name, prev.origin, f.origin
-                ));
-            }
-            if f.name == "main" && (!f.params.is_empty() || f.ret != Ty::Void) {
-                return Err("E0404: `main` must have the signature `fn main() -> void`".into());
-            }
-            self.fns.insert(
-                f.name.clone(),
-                FnInfo {
-                    params: f.params.iter().map(|(_, t)| t.clone()).collect(),
-                    defaults: f.defaults.clone(),
-                    ret: f.ret.clone(),
-                    vis: f.vis,
-                    origin: f.origin.clone(),
-                },
-            );
-        }
-=======
 >>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
 
         let mut concrete_fns = Vec::new();
@@ -719,7 +562,6 @@ impl Checker {
             if !f.is_extern {
                 for (_, ty) in &f.params {
                     self.validate_type(ty, &f.origin, false)?;
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 }
                 self.validate_type(&f.ret, &f.origin, true)?;
                 if let Some(prev) = self.fns.get(&f.name) {
@@ -1450,14 +1292,6 @@ impl Checker {
                 }
                 Ok(())
             }
-<<<<<<< HEAD
-            Ty::Enum(name) => {
-                let info = self
-                    .enums
-                    .get(name)
-                    .ok_or_else(|| format!("E0308: unknown enum type `{}`", name))?;
-                if info.vis == Vis::Private && info.origin != origin {
-=======
             Ty::GenericStruct(name, args) => {
                 let gdef = self
                     .generic_structs
@@ -1482,24 +1316,10 @@ impl Checker {
                     .get(name)
                     .ok_or_else(|| format!("E0308: unknown enum `{}`", name))?;
                 if en.vis == Vis::Private && en.origin != origin {
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     return Err(format!("E0301: enum `{}` is private", name));
                 }
                 Ok(())
             }
-<<<<<<< HEAD
-            Ty::Option(inner) => {
-                if !matches!(
-                    inner.as_ref(),
-                    Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Enum(_)
-                ) {
-                    return Err(
-                        "E0308: Option supports i64, f64, bool, str, and enum payloads".into(),
-                    );
-                }
-                self.validate_type(inner, origin, false)
-            }
-=======
             Ty::Option(inner) | Ty::List(inner) | Ty::Ref(inner) | Ty::MutRef(inner) => {
                 self.validate_type(inner, origin, false)
             }
@@ -1513,7 +1333,6 @@ impl Checker {
                 }
                 Ok(())
             }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
             _ => Ok(()),
         }
     }
@@ -1623,11 +1442,7 @@ impl Checker {
                         name
                     ));
                 }
-<<<<<<< HEAD
-                if !types_compatible(&t, &it) {
-=======
                 if !ty_assignable(&t, &it) {
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                     self.mark_error_span(expr_span(init));
                     return Err(format!(
                         "E0308: `{}` is declared as {:?}, but its initializer has type {:?}",
@@ -2062,13 +1877,8 @@ impl Checker {
                 }
                 match e {
                     Some(expr) => {
-<<<<<<< HEAD
-                        let t = self.check_expr(expr, env, origin)?;
-                        if !types_compatible(ret, &t) {
-=======
                         let t = self.check_expr_expected(expr, env, origin, Some(ret), ret)?;
                         if !ty_assignable(ret, &t) {
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                             self.mark_error_span(expr_span(expr));
                             return Err(format!(
                                 "E0309: return type is {:?}, but {:?} was expected",
@@ -2481,83 +2291,6 @@ impl Checker {
                 }
             }
             Expr::Match(scrutinee, arms) => {
-<<<<<<< HEAD
-                let scrutinee_ty = self.check_expr(scrutinee, env, origin)?;
-                if !matches!(scrutinee_ty, Ty::I64 | Ty::Enum(_)) {
-                    self.mark_error_span(expr_span(scrutinee));
-                    return Err("E0308: match scrutinee must be an integer or enum".into());
-                }
-                if arms.is_empty() {
-                    return Err("E0308: match must contain at least one arm".into());
-                }
-                let enum_name = match &scrutinee_ty {
-                    Ty::Enum(name) => Some(name.as_str()),
-                    _ => None,
-                };
-                let mut seen_int = HashSet::new();
-                let mut seen_enum = HashSet::new();
-                let mut has_wildcard = false;
-                let mut result_ty: Option<Ty> = None;
-                for (index, (pattern, value)) in arms.iter().enumerate() {
-                    match pattern {
-                        MatchPattern::Int(n) if enum_name.is_none() => {
-                            if has_wildcard {
-                                return Err("E0308: wildcard pattern must be final".into());
-                            }
-                            if !seen_int.insert(*n) {
-                                return Err(format!("E0308: duplicate match pattern `{}`", n));
-                            }
-                        }
-                        MatchPattern::EnumVariant {
-                            enum_name: pn,
-                            variant,
-                            tag,
-                        } if enum_name == Some(pn.as_str()) => {
-                            if has_wildcard {
-                                return Err("E0308: wildcard pattern must be final".into());
-                            }
-                            let info = self
-                                .enums
-                                .get(pn)
-                                .ok_or_else(|| format!("E0308: unknown enum `{}`", pn))?;
-                            if info.variants.get(variant) != Some(tag) {
-                                return Err(format!(
-                                    "E0308: unknown enum variant `{}::{}`",
-                                    pn, variant
-                                ));
-                            }
-                            if !seen_enum.insert(*tag) {
-                                return Err(format!(
-                                    "E0308: duplicate enum variant `{}::{}`",
-                                    pn, variant
-                                ));
-                            }
-                        }
-                        MatchPattern::Wildcard => {
-                            if has_wildcard {
-                                return Err("E0308: duplicate wildcard".into());
-                            }
-                            has_wildcard = true;
-                            if index + 1 != arms.len() {
-                                return Err("E0308: wildcard pattern must be final".into());
-                            }
-                        }
-                        MatchPattern::Int(_) => {
-                            return Err("E0308: integer pattern cannot match enum".into())
-                        }
-                        MatchPattern::EnumVariant { enum_name: pn, .. } => {
-                            return Err(format!(
-                                "E0308: enum `{}` does not match scrutinee type",
-                                pn
-                            ))
-                        }
-                    }
-                    let branch_ty = self.check_expr(value, env, origin)?;
-                    if let Some(expected) = &result_ty {
-                        if *expected != branch_ty {
-                            self.mark_error_span(expr_span(value));
-                            return Err("E0308: match branches must have same type".into());
-=======
                 let st = self.check_expr_expected(scrutinee, env, origin, None, fn_ret)?;
                 if arms.is_empty() {
                     return Err("E0308: match must contain at least one arm".into());
@@ -2744,24 +2477,11 @@ impl Checker {
                         {
                             self.mark_error_span(expr_span(&arm.value));
                             return Err("E0308: match branches must have the same type".into());
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                         }
                     } else {
                         result_ty = Some(branch_ty);
                     }
                 }
-<<<<<<< HEAD
-                if let Some(name) = enum_name {
-                    let info = self
-                        .enums
-                        .get(name)
-                        .ok_or_else(|| format!("E0308: unknown enum `{}`", name))?;
-                    if !has_wildcard && seen_enum.len() != info.variants.len() {
-                        return Err(format!("E0308: match on enum `{}` is not exhaustive", name));
-                    }
-                } else if !has_wildcard {
-                    return Err("E0308: integer match requires `_`".into());
-=======
 
                 let is_result_exhaustive = matches!(st, Ty::Result(_, _))
                     && arms.iter().any(|a| matches!(a.pattern, MatchPattern::Ok(_)) && a.guard.is_none())
@@ -2780,7 +2500,6 @@ impl Checker {
 
                 if !has_catchall && !is_result_exhaustive && !is_enum_exhaustive {
                     return Err("E0308: match requires a final unguarded `_` or exhaustive arms".into());
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 }
                 Ok(result_ty.unwrap())
             }
@@ -3296,29 +3015,6 @@ impl Checker {
                 Ok(Ty::F64)
             }
             Expr::MethodCall(receiver, method, args) => {
-<<<<<<< HEAD
-                let receiver_ty = self.check_expr(receiver, env, origin)?;
-                if let Ty::Option(inner) = receiver_ty {
-                    if method != "unwrap" {
-                        return Err(format!("E0502: unsupported Option method `{}()`", method));
-                    }
-                    if !args.is_empty() {
-                        return Err("E0308: Option.unwrap() expects no arguments".into());
-                    }
-                    if *inner == Ty::Void {
-                        return Err(
-                            "E0308: cannot unwrap None without a concrete Option<T> type".into(),
-                        );
-                    }
-                    return Ok(*inner);
-                }
-                if receiver_ty != Ty::ArrayI64 {
-                    self.mark_error_span(expr_span(receiver));
-                    return Err(format!(
-                        "E0308: method `{}()` requires an [i64] array receiver",
-                        method
-                    ));
-=======
                 let recv_ty = self.check_expr(receiver, env, origin)?;
                 let target_key = match &recv_ty {
                     Ty::Struct(n) | Ty::Enum(n) => Some(n.clone()),
@@ -3346,7 +3042,6 @@ impl Checker {
                         *e = Expr::Call(mangled, call_args);
                         return self.check_expr_expected(e, env, origin, expected, fn_ret);
                     }
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                 }
                 if let Ty::Result(ok_t, err_t) = recv_ty {
                     match method.as_str() {
@@ -3622,33 +3317,10 @@ impl Checker {
                         n, info.origin, origin
                     ));
                 }
-<<<<<<< HEAD
-                let optional = info
-                    .defaults
-                    .iter()
-                    .rev()
-                    .take_while(|d| d.is_some())
-                    .count();
-                let required = info.params.len() - optional;
-                if args.len() < required || args.len() > info.params.len() {
-                    return Err(format!(
-                        "E0308: `{}` expects {} to {} arguments, but {} were provided",
-                        n,
-                        required,
-                        info.params.len(),
-                        args.len()
-                    ));
-                }
-                for (arg, param) in args.iter().zip(&info.params) {
-                    let t = self.check_expr(arg, env, origin)?;
-                    if !types_compatible(param, &t) {
-                        self.mark_error_span(expr_span(arg));
-=======
 
                 let has_spread = args.iter().any(|a| a.spread);
                 if has_spread {
                     if args.iter().any(|a| a.name.is_some()) {
->>>>>>> abb4f27 (Add support for ternary expressions with comprehensive tests)
                         return Err(format!(
                             "E0308: call to `{}` cannot mix spread and named arguments",
                             n
