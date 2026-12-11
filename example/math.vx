@@ -1,0 +1,11 @@
+public fn square(x: i64) -> i64 {
+  return x * x;
+}
+
+public fn cube(x: i64) -> i64 {
+  return x * x * x;
+}
+
+fn internal_helper(x: i64) -> i64 {
+  return x;
+}

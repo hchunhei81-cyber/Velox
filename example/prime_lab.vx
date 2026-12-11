@@ -1,0 +1,237 @@
+
+struct PrimeReport {
+    limit: i64,
+    prime_count: i64,
+    prime_sum: i64,
+    twin_count: i64,
+    largest_gap: i64,
+    coprime_count: i64,
+    checksum: i64,
+    fibonacci: i64
+}
+
+fn is_prime(n: i64) -> bool {
+    if n < 2 {
+        return false;
+    }
+
+    if n == 2 {
+        return true;
+    }
+
+    if n % 2 == 0 {
+        return false;
+    }
+
+    let mut divisor: i64 = 3;
+
+    while divisor * divisor <= n {
+        if n % divisor == 0 {
+            return false;
+        }
+
+        divisor = divisor + 2;
+    }
+
+    return true;
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    let mut x: i64 = a;
+    let mut y: i64 = b;
+
+    while y > 0 {
+        let remainder: i64 = x % y;
+
+        x = y;
+        y = remainder;
+    }
+
+    return x;
+}
+
+fn digit_sum(n: i64) -> i64 {
+    let mut value: i64 = n;
+    let mut result: i64 = 0;
+
+    while value > 0 {
+        result = result + value % 10;
+        value = value / 10;
+    }
+
+    return result;
+}
+
+fn fibonacci_mod(n: i64) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+
+    let mut a: i64 = 0;
+    let mut b: i64 = 1;
+    let mut index: i64 = 0;
+
+    while index < n {
+        let next: i64 = (a + b) % 1000000007;
+
+        a = b;
+        b = next;
+
+        index = index + 1;
+    }
+
+    return a;
+}
+
+fn prime_score(n: i64) -> i64 {
+    let digits: i64 = digit_sum(n);
+    let coprime: i64 = gcd(n, 210);
+
+    return digits * 100 + coprime;
+}
+
+fn analyze_primes(limit: i64) -> PrimeReport {
+    let mut count: i64 = 0;
+    let mut sum: i64 = 0;
+    let mut twin_count: i64 = 0;
+    let mut largest_gap: i64 = 0;
+    let mut coprime_count: i64 = 0;
+    let mut checksum: i64 = 0;
+
+    let mut previous_prime: i64 = 0;
+    let mut score_sum: i64 = 0;
+
+    for n in 2..limit {
+        if is_prime(n) {
+            count = count + 1;
+            sum = sum + n;
+
+            if previous_prime > 0 {
+                let gap: i64 = n - previous_prime;
+
+                if gap == 2 {
+                    twin_count = twin_count + 1;
+                }
+
+                if gap > largest_gap {
+                    largest_gap = gap;
+                }
+            }
+
+            if gcd(n, 210) == 1 {
+                coprime_count = coprime_count + 1;
+            }
+
+            score_sum = score_sum + prime_score(n);
+
+            checksum = (checksum * 31 + n) % 1000000007;
+
+            previous_prime = n;
+        }
+    }
+
+    let fibonacci: i64 = fibonacci_mod(count);
+
+    return PrimeReport {
+        limit: limit,
+        prime_count: count,
+        prime_sum: sum,
+        twin_count: twin_count,
+        largest_gap: largest_gap,
+        coprime_count: coprime_count,
+        checksum: checksum,
+        fibonacci: fibonacci
+    };
+}
+
+fn verify_report(report: PrimeReport) -> bool {
+    if report.prime_count <= 0 {
+        return false;
+    }
+
+    if report.prime_sum <= 0 {
+        return false;
+    }
+
+    if report.twin_count > report.prime_count {
+        return false;
+    }
+
+    if report.largest_gap < 0 {
+        return false;
+    }
+
+    if report.checksum < 0 {
+        return false;
+    }
+
+    return true;
+}
+
+fn print_report(report: PrimeReport) -> void {
+    println("================================");
+    println("         VELOX PRIME LAB");
+    println("================================");
+
+    println("Analysis upper bound:");
+    println(report.limit);
+
+    println("Prime count:");
+    println(report.prime_count);
+
+    println("Sum of primes:");
+    println(report.prime_sum);
+
+    println("Twin prime pairs:");
+    println(report.twin_count);
+
+    println("Largest consecutive prime gap:");
+    println(report.largest_gap);
+
+    println("Primes coprime with 210:");
+    println(report.coprime_count);
+
+    println("Prime checksum:");
+    println(report.checksum);
+
+    println("Fibonacci(prime_count) modulo 1000000007:");
+    println(report.fibonacci);
+
+    println("================================");
+}
+
+fn main() -> void {
+    let limit: i64 = 50001;
+
+    println("Starting Velox PrimeLab...");
+
+    let report: PrimeReport = analyze_primes(limit);
+
+    if verify_report(report) {
+        println("Report verification: PASSED");
+    } else {
+        println("Report verification: FAILED");
+    }
+
+    print_report(report);
+
+    println("Additional algorithm tests:");
+
+    let a: i64 = gcd(252, 105);
+    println("gcd(252, 105):");
+    println(a);
+
+    let b: i64 = digit_sum(987654321);
+    println("digit_sum(987654321):");
+    println(b);
+
+    let c: i64 = fibonacci_mod(50);
+    println("fibonacci_mod(50):");
+    println(c);
+
+    let d: i64 = prime_score(997);
+    println("prime_score(997):");
+    println(d);
+
+    println("PrimeLab finished.");
+}

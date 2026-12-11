@@ -1,0 +1,10 @@
+using "math.h";
+using "fast_math.vx";
+
+fn main() -> void {
+  let x = sin(3.14);          // f64
+  print(x);                    // Print using the C %g format specifier
+  print(heavy_calc(100));      // i64
+  let y = cos(0.0);
+  print(y);                    // 1
+}

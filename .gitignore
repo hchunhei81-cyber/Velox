@@ -2,6 +2,8 @@
 /target/
 **/*.rs.bk
 Cargo.lock.bak
+
+# Local backups
 *.bak
 *.backup
 *.bak*
@@ -9,34 +11,34 @@ Cargo.lock.bak
 *backup*/
 *backup*
 
-# vscode
-/vscode/
-
-# Velox compiler artifacts
-# The C backend emits <out>.c next to the binary — never commit those.
-*.c
-# Keep hand-written C if any (none today, but be explicit):
-!src/**/*.c
-
-# Built executables (veloxc writes outputs without extensions)
-/hello
-/par
-/bad
-/a.out
-# Catch any bare executable the user built at repo root:
-/*.out
-
-# Velox codes
-example/
-bootstrap/
-
 # Editor / OS noise
 .DS_Store
 .idea/
 .vscode/
+/vscode/
 *.swp
 *.swo
 *~
+
+# Local tool metadata
+.hallmark/
+
+# Velox compiler build artifacts
+/hello
+/par
+/bad
+/a.out
+/*.out
+/veloxc
+example/hello
+example/parallel
+example/prime_lab
+/selfhost/src/main
+/selfhost/src/main.c
+/selfhost/src/codegen.c
+/selfhost/src/types.c
+/selfhost/bootstrap/velox-stage1
+/selfhost/bootstrap/velox-stage1.c
 
 # Docs output (mdbook / velox doc, when added later)
 /docs/book/
@@ -46,23 +48,21 @@ bootstrap/
 /tmp/
 *.log
 
-# Added by cargo
-
-/target
-
 # veloxc --py 生成物
 *.dylib
 *.so
 _fast_math.py
+
 # VS Code extension dependencies
 /editors/vscode/velox-language/node_modules/
-veloxc
 
-# Selfhost local executable
-/selfhost/src/main
+# Legacy misspelled root output; the docs page is intentionally retained.
 complier.html
 !docs/complier.html
+
+# Experiments are local regression batches and generated logs.
 experiments/
+
 # Velox docs
 docs/projects_50.md
 docs/velox_1.0_audit.md

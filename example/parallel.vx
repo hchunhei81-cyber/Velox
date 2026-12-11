@@ -1,0 +1,19 @@
+fn heavy(x: i64) -> i64 {
+  let mut s: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 200000 {
+    s = s + (i*i % 13);
+    i = i + 1;
+  }
+  return s + x;
+}
+
+fn main() -> void {
+  let n: i64 = 8;
+  let mut sum: i64 = 0;
+  for i in 0..n {
+    let mut s = sum;
+    sum = s + heavy(i);
+    print(sum);
+  }
+}

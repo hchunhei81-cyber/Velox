@@ -137,6 +137,7 @@
   });
 
   const backTop = document.getElementById("backTop");
+  document.documentElement.classList.add("js");
   window.addEventListener("scroll", () => {
     backTop.classList.toggle("visible", window.scrollY > 500);
   }, { passive: true });

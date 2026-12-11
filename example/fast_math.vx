@@ -1,0 +1,11 @@
+export fn heavy_calc(n: i64) -> i64 {
+  let mut sum: i64 = 0;
+  parallel for i in 0..n {
+    sum = sum + (i * i % 13);
+  }
+  return sum;
+}
+
+export fn add(a: i64, b: i64) -> i64 {
+  return a + b;
+}
