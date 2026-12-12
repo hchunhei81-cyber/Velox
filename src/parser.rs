@@ -9,6 +9,8 @@ pub struct Parser {
     error_span: Option<Span>,
     condition_depth: usize,
     struct_names: HashSet<String>,
+    mod_names: HashSet<String>,
+    current_mod_prefix: Vec<String>,
 }
 
 impl Parser {
@@ -31,10 +33,15 @@ impl Parser {
             });
         }
         let mut struct_names = HashSet::new();
+        let mut mod_names = HashSet::new();
         for w in toks.windows(2) {
             if w[0].kind == Tok::Struct {
                 if let Tok::Ident(ref name) = w[1].kind {
                     struct_names.insert(name.clone());
+                }
+            } else if w[0].kind == Tok::Mod {
+                if let Tok::Ident(ref name) = w[1].kind {
+                    mod_names.insert(name.clone());
                 }
             }
         }
@@ -45,6 +52,16 @@ impl Parser {
             error_span: None,
             condition_depth: 0,
             struct_names,
+            mod_names,
+            current_mod_prefix: Vec::new(),
+        }
+    }
+
+    fn qualify_name(&self, name: &str) -> String {
+        if self.current_mod_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}::{}", self.current_mod_prefix.join("::"), name)
         }
     }
 
@@ -237,37 +254,54 @@ impl Parser {
             return Ok(Ty::List(Box::new(inner)));
         }
         match self.bump() {
-            Tok::Ident(s) => match s.as_str() {
-                "i64" => Ok(Ty::I64),
-                "f64" => Ok(Ty::F64),
-                "bool" => Ok(Ty::Bool),
-                "str" => Ok(Ty::Str),
-                "void" => Ok(Ty::Void),
-                "any" => Ok(Ty::Any),
-                "Range" => Ok(Ty::Range),
-                "Result" => {
-                    let args = self.type_args_list()?;
-                    if args.len() != 2 {
-                        return Err(format!(
-                            "Result expects 2 type arguments, got {}",
-                            args.len()
-                        ));
-                    }
-                    let mut it = args.into_iter();
-                    Ok(Ty::Result(
-                        Box::new(it.next().unwrap()),
-                        Box::new(it.next().unwrap()),
-                    ))
+            Tok::Ident(mut s) => {
+                while *self.peek() == Tok::ColonColon {
+                    self.bump();
+                    let seg = self.ident()?;
+                    s = format!("{}::{}", s, seg);
                 }
-                _ => {
-                    if *self.peek() == Tok::Lt {
+                match s.as_str() {
+                    "i64" => Ok(Ty::I64),
+                    "f64" => Ok(Ty::F64),
+                    "bool" => Ok(Ty::Bool),
+                    "str" => Ok(Ty::Str),
+                    "void" => Ok(Ty::Void),
+                    "any" => Ok(Ty::Any),
+                    "Range" => Ok(Ty::Range),
+                    "Task" => {
                         let args = self.type_args_list()?;
-                        Ok(Ty::GenericStruct(s, args))
-                    } else {
-                        Ok(Ty::Struct(s))
+                        if args.len() != 1 {
+                            return Err(format!(
+                                "Task expects 1 type argument, got {}",
+                                args.len()
+                            ));
+                        }
+                        Ok(Ty::Task(Box::new(args.into_iter().next().unwrap())))
+                    }
+                    "Result" => {
+                        let args = self.type_args_list()?;
+                        if args.len() != 2 {
+                            return Err(format!(
+                                "Result expects 2 type arguments, got {}",
+                                args.len()
+                            ));
+                        }
+                        let mut it = args.into_iter();
+                        Ok(Ty::Result(
+                            Box::new(it.next().unwrap()),
+                            Box::new(it.next().unwrap()),
+                        ))
+                    }
+                    _ => {
+                        if *self.peek() == Tok::Lt {
+                            let args = self.type_args_list()?;
+                            Ok(Ty::GenericStruct(s, args))
+                        } else {
+                            Ok(Ty::Struct(s))
+                        }
                     }
                 }
-            },
+            }
             t => {
                 self.error_span = self.last_span;
                 Err(format!("expected type, got {:?}", t))
@@ -276,24 +310,36 @@ impl Parser {
     }
 
     pub fn program(&mut self) -> Result<Program, String> {
-        let mut fns = Vec::new();
-        let mut structs = Vec::new();
-        let mut type_aliases = Vec::new();
-        let mut traits = Vec::new();
-        let mut impls = Vec::new();
-        let mut enums = Vec::new();
-        let mut python_imports = Vec::new();
-        while *self.peek() != Tok::Eof {
+        let mut prog = Program {
+            fns: Vec::new(),
+            structs: Vec::new(),
+            type_aliases: Vec::new(),
+            traits: Vec::new(),
+            impls: Vec::new(),
+            enums: Vec::new(),
+            statics: Vec::new(),
+            tests: Vec::new(),
+            python_imports: Vec::new(),
+        };
+        self.parse_items_until(&Tok::Eof, &mut prog)?;
+        Ok(prog)
+    }
+
+    fn parse_items_until(&mut self, end_tok: &Tok, prog: &mut Program) -> Result<(), String> {
+        while self.peek() != end_tok {
+            if *self.peek() == Tok::Eof {
+                return Err("unexpected EOF: missing `}`".into());
+            }
             if matches!(self.peek(), Tok::Ident(s) if s == "import") {
                 self.bump();
                 let module = self.ident()?;
-                if python_imports.contains(&module) {
+                if prog.python_imports.contains(&module) {
                     return Err(format!(
                         "E0500: Python module `{}` is imported more than once",
                         module
                     ));
                 }
-                python_imports.push(module);
+                prog.python_imports.push(module);
                 self.eat(&Tok::Semi)?;
                 continue;
             }
@@ -347,9 +393,77 @@ impl Parser {
             }
 
             match self.peek() {
+                Tok::Mod => {
+                    self.bump();
+                    let mod_name = self.ident()?;
+                    self.mod_names.insert(mod_name.clone());
+                    self.eat(&Tok::LBrace)?;
+                    self.current_mod_prefix.push(mod_name);
+                    self.parse_items_until(&Tok::RBrace, prog)?;
+                    self.current_mod_prefix.pop();
+                    self.eat(&Tok::RBrace)?;
+                }
+                Tok::Static => {
+                    self.bump();
+                    let mut_ = if *self.peek() == Tok::Mut {
+                        self.bump();
+                        true
+                    } else {
+                        false
+                    };
+                    let raw_name = self.ident()?;
+                    let name = self.qualify_name(&raw_name);
+                    let ty = if *self.peek() == Tok::Colon {
+                        self.bump();
+                        Some(self.ty()?)
+                    } else {
+                        None
+                    };
+                    self.eat(&Tok::Eq)?;
+                    let init = self.expr()?;
+                    self.eat(&Tok::Semi)?;
+                    prog.statics.push(StaticDef {
+                        name,
+                        vis,
+                        origin: String::new(),
+                        mut_,
+                        ty,
+                        init,
+                    });
+                }
+                Tok::Test => {
+                    if vis != Vis::Private {
+                        self.error_span = Some(self.current_span());
+                        return Err("E0103: `test` blocks cannot have visibility modifiers".into());
+                    }
+                    self.bump();
+                    let name = match self.bump() {
+                        Tok::Str(s) => s,
+                        other => {
+                            self.error_span = self.last_span;
+                            return Err(format!(
+                                "E0103: expected test name string after `test`, got `{}`",
+                                tok_desc(&other)
+                            ));
+                        }
+                    };
+                    let body = self.block()?;
+                    let full_name = if self.current_mod_prefix.is_empty() {
+                        name
+                    } else {
+                        format!("{}::{}", self.current_mod_prefix.join("::"), name)
+                    };
+                    prog.tests.push(TestDef {
+                        name: full_name,
+                        origin: String::new(),
+                        body,
+                    });
+                }
                 Tok::Struct => {
                     self.bump();
-                    let name = self.ident()?;
+                    let raw_name = self.ident()?;
+                    let name = self.qualify_name(&raw_name);
+                    self.struct_names.insert(name.clone());
                     let type_params = self.type_params_decl()?;
                     self.eat(&Tok::LBrace)?;
                     let mut fields = Vec::new();
@@ -365,7 +479,7 @@ impl Parser {
                         }
                     }
                     self.eat(&Tok::RBrace)?;
-                    structs.push(StructDef {
+                    prog.structs.push(StructDef {
                         name,
                         vis,
                         origin: String::new(),
@@ -375,11 +489,12 @@ impl Parser {
                 }
                 Tok::Type => {
                     self.bump();
-                    let name = self.ident()?;
+                    let raw_name = self.ident()?;
+                    let name = self.qualify_name(&raw_name);
                     self.eat(&Tok::Eq)?;
                     let ty = self.ty()?;
                     self.eat(&Tok::Semi)?;
-                    type_aliases.push(TypeAliasDef {
+                    prog.type_aliases.push(TypeAliasDef {
                         name,
                         vis,
                         origin: String::new(),
@@ -388,7 +503,8 @@ impl Parser {
                 }
                 Tok::Enum => {
                     self.bump();
-                    let name = self.ident()?;
+                    let raw_name = self.ident()?;
+                    let name = self.qualify_name(&raw_name);
                     self.eat(&Tok::LBrace)?;
                     let mut variants = Vec::new();
                     while *self.peek() != Tok::RBrace {
@@ -422,7 +538,7 @@ impl Parser {
                         }
                     }
                     self.eat(&Tok::RBrace)?;
-                    enums.push(EnumDef {
+                    prog.enums.push(EnumDef {
                         name,
                         vis,
                         origin: String::new(),
@@ -431,7 +547,8 @@ impl Parser {
                 }
                 Tok::Trait => {
                     self.bump();
-                    let name = self.ident()?;
+                    let raw_name = self.ident()?;
+                    let name = self.qualify_name(&raw_name);
                     self.eat(&Tok::LBrace)?;
                     let mut methods = Vec::new();
                     while *self.peek() != Tok::RBrace {
@@ -475,7 +592,7 @@ impl Parser {
                         });
                     }
                     self.eat(&Tok::RBrace)?;
-                    traits.push(TraitDef {
+                    prog.traits.push(TraitDef {
                         name,
                         vis,
                         origin: String::new(),
@@ -488,9 +605,9 @@ impl Parser {
                     let (trait_name, target_name) = if *self.peek() == Tok::For {
                         self.bump();
                         let target = self.ident()?;
-                        (Some(first), target)
+                        (Some(first), self.qualify_name(&target))
                     } else {
-                        (None, first)
+                        (None, self.qualify_name(&first))
                     };
                     self.eat(&Tok::LBrace)?;
                     let mut methods = Vec::new();
@@ -505,7 +622,7 @@ impl Parser {
                         methods.push(self.method_def(mvis, &target_name)?);
                     }
                     self.eat(&Tok::RBrace)?;
-                    impls.push(ImplDef {
+                    prog.impls.push(ImplDef {
                         trait_name,
                         target_name,
                         origin: String::new(),
@@ -514,6 +631,7 @@ impl Parser {
                 }
                 _ => {
                     let mut f = self.fn_def(vis)?;
+                    f.name = self.qualify_name(&f.name);
                     if pre_cached {
                         f.cached = true;
                     }
@@ -521,19 +639,11 @@ impl Parser {
                         let body = std::mem::take(&mut f.body);
                         f.body = vec![Stmt::Trace(body)];
                     }
-                    fns.push(f);
+                    prog.fns.push(f);
                 }
             }
         }
-        Ok(Program {
-            fns,
-            structs,
-            type_aliases,
-            traits,
-            impls,
-            enums,
-            python_imports,
-        })
+        Ok(())
     }
 
     fn method_def(&mut self, vis: Vis, target_name: &str) -> Result<FnDef, String> {
@@ -1205,6 +1315,60 @@ impl Parser {
                     code: parts.join(" "),
                 })
             }
+            Tok::Lock => {
+                self.bump();
+                let name = if let Tok::Str(s) = self.peek().clone() {
+                    self.bump();
+                    Some(s)
+                } else {
+                    None
+                };
+                let body = self.block()?;
+                Ok(Stmt::Lock { name, body })
+            }
+            Tok::Once => {
+                self.bump();
+                let body = self.block()?;
+                Ok(Stmt::Once(body))
+            }
+            Tok::Timeout => {
+                self.bump();
+                self.condition_depth += 1;
+                let ms_res = self.expr();
+                self.condition_depth -= 1;
+                let ms = ms_res?;
+                if matches!(self.peek(), Tok::Ident(u) if u == "ms") {
+                    self.bump();
+                }
+                let body = self.block()?;
+                let else_body = if *self.peek() == Tok::Else {
+                    self.bump();
+                    self.block()?
+                } else {
+                    Vec::new()
+                };
+                Ok(Stmt::Timeout {
+                    ms,
+                    body,
+                    else_body,
+                })
+            }
+            Tok::Transaction => {
+                self.bump();
+                let body = self.block()?;
+                let else_body = if *self.peek() == Tok::Else {
+                    self.bump();
+                    self.block()?
+                } else {
+                    Vec::new()
+                };
+                Ok(Stmt::Transaction { body, else_body })
+            }
+            Tok::Rollback => {
+                self.bump();
+                self.eat(&Tok::Semi)?;
+                Ok(Stmt::Rollback)
+            }
             Tok::Guard => {
                 self.bump();
                 let cond = self.condition_expr()?;
@@ -1592,6 +1756,13 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
+        if *self.peek() == Tok::Join {
+            self.bump();
+            let start = self.last_span.unwrap_or_default().start;
+            let inner = self.unary()?;
+            let end = expr_span(&inner).map(|s| s.end).unwrap_or(start);
+            return Ok(located(Expr::Join(Box::new(inner)), Span { start, end }));
+        }
         if *self.peek() == Tok::Await {
             self.bump();
             let start = self.last_span.unwrap_or_default().start;
@@ -1923,6 +2094,32 @@ impl Parser {
                     },
                 ))
             }
+            Tok::Spawn => {
+                if *self.peek() == Tok::LBrace {
+                    let body = self.block()?;
+                    let end = self.last_span.unwrap_or(token_span).end;
+                    Ok(located(
+                        Expr::Spawn { body, expr: None },
+                        Span {
+                            start: token_span.start,
+                            end,
+                        },
+                    ))
+                } else {
+                    let e = self.expr()?;
+                    let end = expr_span(&e).unwrap_or(token_span).end;
+                    Ok(located(
+                        Expr::Spawn {
+                            body: Vec::new(),
+                            expr: Some(Box::new(e)),
+                        },
+                        Span {
+                            start: token_span.start,
+                            end,
+                        },
+                    ))
+                }
+            }
             Tok::Fuse => {
                 self.condition_depth += 1;
                 let source = self.expr();
@@ -2074,8 +2271,112 @@ impl Parser {
                 }
 
                 if *self.peek() == Tok::ColonColon {
-                    self.bump();
-                    let variant = self.ident()?;
+                    let mut segments = vec![name];
+                    while *self.peek() == Tok::ColonColon {
+                        self.bump();
+                        segments.push(self.ident()?);
+                    }
+                    if self.mod_names.contains(&segments[0]) {
+                        let qualified = segments.join("::");
+                        if *self.peek() == Tok::LParen {
+                            self.bump();
+                            let is_named_init = matches!(self.peek(), Tok::Ident(_))
+                                && self
+                                    .toks
+                                    .get(self.pos + 1)
+                                    .is_some_and(|token| token.kind == Tok::Colon)
+                                && self.struct_names.contains(&qualified);
+                            if is_named_init {
+                                let fields = self.named_fields(Tok::RParen)?;
+                                let end = self.last_span.unwrap_or(token_span).end;
+                                return Ok(located(
+                                    Expr::StructInit(qualified, fields),
+                                    Span {
+                                        start: token_span.start,
+                                        end,
+                                    },
+                                ));
+                            }
+                            let mut args = Vec::new();
+                            if *self.peek() != Tok::RParen {
+                                loop {
+                                    if *self.peek() == Tok::Ellipsis {
+                                        self.bump();
+                                        let value = self.expr()?;
+                                        args.push(CallArg {
+                                            name: None,
+                                            value,
+                                            spread: true,
+                                        });
+                                    } else if let Tok::Ident(arg_name) = self.peek().clone() {
+                                        if self.toks.get(self.pos + 1).map(|t| &t.kind)
+                                            == Some(&Tok::Colon)
+                                        {
+                                            self.bump();
+                                            self.bump();
+                                            let value = self.expr()?;
+                                            args.push(CallArg {
+                                                name: Some(arg_name),
+                                                value,
+                                                spread: false,
+                                            });
+                                        } else {
+                                            args.push(CallArg {
+                                                name: None,
+                                                value: self.expr()?,
+                                                spread: false,
+                                            });
+                                        }
+                                    } else {
+                                        args.push(CallArg {
+                                            name: None,
+                                            value: self.expr()?,
+                                            spread: false,
+                                        });
+                                    }
+                                    if *self.peek() == Tok::Comma {
+                                        self.bump();
+                                        if *self.peek() == Tok::RParen {
+                                            break;
+                                        }
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                            self.eat(&Tok::RParen)?;
+                            let end = self.last_span.unwrap_or(token_span).end;
+                            return Ok(located(
+                                Expr::Call(qualified, args),
+                                Span {
+                                    start: token_span.start,
+                                    end,
+                                },
+                            ));
+                        } else if *self.peek() == Tok::LBrace && self.condition_depth == 0 {
+                            self.bump();
+                            let fields = self.named_fields(Tok::RBrace)?;
+                            let end = self.last_span.unwrap_or(token_span).end;
+                            return Ok(located(
+                                Expr::StructInit(qualified, fields),
+                                Span {
+                                    start: token_span.start,
+                                    end,
+                                },
+                            ));
+                        } else {
+                            let end = self.last_span.unwrap_or(token_span).end;
+                            return Ok(located(
+                                Expr::Var(qualified),
+                                Span {
+                                    start: token_span.start,
+                                    end,
+                                },
+                            ));
+                        }
+                    }
+                    let variant = segments.pop().unwrap();
+                    let enum_name = segments.join("::");
                     let mut args = Vec::new();
                     if *self.peek() == Tok::LParen {
                         self.bump();
@@ -2097,7 +2398,7 @@ impl Parser {
                     let end = self.last_span.unwrap_or(token_span).end;
                     return Ok(located(
                         Expr::EnumInit {
-                            enum_name: Some(name),
+                            enum_name: Some(enum_name),
                             variant,
                             args,
                         },
@@ -2395,6 +2696,16 @@ fn tok_desc(t: &Tok) -> String {
         Tok::As => "as".into(),
         Tok::Async => "async".into(),
         Tok::Await => "await".into(),
+        Tok::Spawn => "spawn".into(),
+        Tok::Join => "join".into(),
+        Tok::Lock => "lock".into(),
+        Tok::Timeout => "timeout".into(),
+        Tok::Once => "once".into(),
+        Tok::Transaction => "transaction".into(),
+        Tok::Rollback => "rollback".into(),
+        Tok::Test => "test".into(),
+        Tok::Static => "static".into(),
+        Tok::Mod => "mod".into(),
         Tok::Cache => "cache".into(),
         Tok::Tensor => "tensor".into(),
         Tok::Sh => "sh".into(),

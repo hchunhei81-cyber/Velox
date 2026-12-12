@@ -9,16 +9,29 @@ struct CLoopFrame {
     res_var: Option<String>,
 }
 
+#[derive(Clone)]
+struct TxFrame {
+    snapshots: Vec<(String, String)>,
+    end_label: String,
+    rb_flag: String,
+}
+
 pub struct CEmitter {
     out: String,
     fn_ret: HashMap<String, Ty>,
     fn_defs: HashMap<String, Vec<(String, Ty, Option<Expr>)>>,
     var_ty: HashMap<String, Ty>, // Local variable types in the current function
+    static_ty: HashMap<String, Ty>,
     struct_fields: HashMap<String, HashMap<String, Ty>>,
     enum_defs: HashMap<String, EnumDef>,
     defer_stack: Vec<Vec<Stmt>>,
     trace_stack: Vec<(String, String, String)>,
     loop_labels: Vec<CLoopFrame>,
+    tx_stack: Vec<TxFrame>,
+    in_spawn_ret: Option<Ty>,
+    in_timeout: bool,
+    hoisted_defs: String,
+    named_locks: HashSet<String>,
     error: Option<String>,
     current_fn: String,
     temp_counter: usize,
@@ -32,11 +45,17 @@ impl CEmitter {
             fn_ret: HashMap::new(),
             fn_defs: HashMap::new(),
             var_ty: HashMap::new(),
+            static_ty: HashMap::new(),
             struct_fields: HashMap::new(),
             enum_defs: HashMap::new(),
             defer_stack: Vec::new(),
             trace_stack: Vec::new(),
             loop_labels: Vec::new(),
+            tx_stack: Vec::new(),
+            in_spawn_ret: None,
+            in_timeout: false,
+            hoisted_defs: String::new(),
+            named_locks: HashSet::new(),
             error: None,
             current_fn: String::new(),
             temp_counter: 0,
@@ -45,6 +64,14 @@ impl CEmitter {
     }
 
     pub fn emit(&mut self, p: &Program) -> Result<String, String> {
+        self.emit_inner(p, false)
+    }
+
+    pub fn emit_tests(&mut self, p: &Program) -> Result<String, String> {
+        self.emit_inner(p, true)
+    }
+
+    fn emit_inner(&mut self, p: &Program, test_mode: bool) -> Result<String, String> {
         self.extern_fns = p
             .fns
             .iter()
@@ -56,7 +83,10 @@ impl CEmitter {
             "#if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)\n#define _POSIX_C_SOURCE 200809L\n#endif\n",
         );
         self.out
-            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdatomic.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#include <sys/wait.h>\n\n");
+            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdatomic.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#include <sys/wait.h>\n#include <pthread.h>\n#include <errno.h>\n\n");
+        self.out.push_str(
+            "static void velox_unlock_mutex(pthread_mutex_t **m) { if (m && *m) pthread_mutex_unlock(*m); }\nstatic pthread_mutex_t velox_global_lock = PTHREAD_MUTEX_INITIALIZER;\n\n",
+        );
         self.out.push_str("typedef const char* velox_str;\n");
         self.out.push_str(
             "static double velox_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0; }\n",
@@ -677,7 +707,10 @@ static double velox_py_call_f64(const char *module_name,
             }
 
             for cty in &composite_defs {
-                let cname = c_ty(cty);
+                let cname = match cty {
+                    Ty::Task(inner) => task_c_name(inner),
+                    _ => c_ty(cty),
+                };
                 if emitted_composites.contains(&cname) {
                     continue;
                 }
@@ -695,6 +728,10 @@ static double velox_py_call_f64(const char *module_name,
                     Ty::Union(variants) => variants
                         .iter()
                         .all(|t| ty_deps_satisfied(t, &emitted_structs, &emitted_composites)),
+                    Ty::Task(inner) => {
+                        **inner == Ty::Void
+                            || ty_deps_satisfied(inner, &emitted_structs, &emitted_composites)
+                    }
                     _ => true,
                 };
                 if ready {
@@ -740,6 +777,16 @@ static double velox_py_call_f64(const char *module_name,
                                 }
                             }
                             self.out.push_str(&format!("  }} data;\n}} {};\n", cname));
+                        }
+                        Ty::Task(inner) => {
+                            self.out.push_str(&format!(
+                                "typedef struct {} {{\n  pthread_t tid;\n",
+                                cname
+                            ));
+                            if **inner != Ty::Void {
+                                self.out.push_str(&format!("  {} result;\n", c_ty(inner)));
+                            }
+                            self.out.push_str(&format!("}} {};\n", cname));
                         }
                         _ => {}
                     }
@@ -823,21 +870,59 @@ static double velox_py_call_f64(const char *module_name,
         }
         self.out.push('\n');
 
+        // Register and declare static globals
+        self.static_ty.clear();
+        for st in &p.statics {
+            let st_ty = st.ty.clone().unwrap_or_else(|| self.expr_ty(&st.init));
+            self.static_ty.insert(st.name.clone(), st_ty.clone());
+            self.out.push_str(&format!(
+                "static {} {};\n",
+                c_ty(&st_ty),
+                c_var_name(&st.name)
+            ));
+        }
+        if !p.statics.is_empty() {
+            self.out.push('\n');
+        }
+
+        self.out.push_str("/*__VELOX_HOISTED__*/\n");
+
+        // Emit static initializer function
+        self.out
+            .push_str("static void velox_init_statics(void) {\n");
+        self.var_ty.clear();
+        self.current_fn = "__velox_init_statics".into();
+        for st in &p.statics {
+            let st_ty = self.static_ty.get(&st.name).cloned().unwrap_or(Ty::I64);
+            let init_c = self.coerce_expr(&st.init, &st_ty);
+            self.out
+                .push_str(&format!("  {} = {};\n", c_var_name(&st.name), init_c));
+            self.var_ty.insert(st.name.clone(), st_ty);
+        }
+        self.out.push_str("}\n\n");
+
         // Emit function bodies
         for f in &p.fns {
             if f.is_extern {
                 continue;
             }
-            self.var_ty.clear();
+            self.var_ty = self.static_ty.clone();
             self.defer_stack.clear();
             self.trace_stack.clear();
             self.loop_labels.clear();
+            self.tx_stack.clear();
+            self.in_spawn_ret = None;
             self.current_fn = f.name.clone();
             for (pn, pt) in &f.params {
                 self.var_ty.insert(pn.clone(), pt.clone());
             }
             if f.name == "main" {
-                self.out.push_str("int main() {\n");
+                if test_mode {
+                    self.out.push_str("static int velox_user_main(void) {\n");
+                } else {
+                    self.out.push_str("int main() {\n");
+                    self.out.push_str("  velox_init_statics();\n");
+                }
                 if !p.python_imports.is_empty() {
                     self.out
                         .push_str("  Py_Initialize();\n  PyEval_SaveThread();\n");
@@ -940,10 +1025,50 @@ static double velox_py_call_f64(const char *module_name,
                 }
             }
         }
+        if test_mode {
+            for (idx, t) in p.tests.iter().enumerate() {
+                self.var_ty = self.static_ty.clone();
+                self.defer_stack.clear();
+                self.trace_stack.clear();
+                self.loop_labels.clear();
+                self.tx_stack.clear();
+                self.in_spawn_ret = None;
+                self.current_fn = format!("__velox_test_{}", idx);
+                self.out
+                    .push_str(&format!("static void velox_test_{}(void) {{\n", idx));
+                for s in &t.body {
+                    self.emit_stmt(s, 1);
+                }
+                self.emit_defers(1);
+                self.out.push_str("}\n\n");
+            }
+            self.out.push_str("int main(void) {\n");
+            self.out.push_str("  velox_init_statics();\n");
+            if !p.python_imports.is_empty() {
+                self.out
+                    .push_str("  Py_Initialize();\n  PyEval_SaveThread();\n");
+            }
+            self.out.push_str("  int _passed = 0, _failed = 0;\n");
+            for (idx, t) in p.tests.iter().enumerate() {
+                let esc = escape_c_string(&t.name);
+                self.out.push_str(&format!(
+                    "  {{\n    fflush(stdout); fflush(stderr);\n    pid_t _pid = fork();\n    if (_pid == 0) {{\n      velox_test_{idx}();\n      fflush(stdout); fflush(stderr);\n      _exit(0);\n    }}\n    int _status = 0;\n    waitpid(_pid, &_status, 0);\n    if (WIFEXITED(_status) && WEXITSTATUS(_status) == 0) {{\n      printf(\"[PASS] %s\\n\", \"{esc}\");\n      _passed++;\n    }} else {{\n      printf(\"[FAIL] %s\\n\", \"{esc}\");\n      _failed++;\n    }}\n  }}\n",
+                    idx = idx,
+                    esc = esc
+                ));
+            }
+            self.out.push_str(
+                "  printf(\"Tests: %d passed, %d failed, %d total\\n\", _passed, _failed, _passed + _failed);\n  return _failed == 0 ? 0 : 1;\n}\n",
+            );
+        }
+
         if let Some(err) = self.error.take() {
             Err(err)
         } else {
-            Ok(self.out.clone())
+            let final_out = self
+                .out
+                .replacen("/*__VELOX_HOISTED__*/\n", &self.hoisted_defs, 1);
+            Ok(final_out)
         }
     }
 
@@ -1074,35 +1199,74 @@ static double velox_py_call_f64(const char *module_name,
                     pad, sfx, b, i, v
                 ));
             }
-            Stmt::Return(e) => match e {
-                Some(e) => {
-                    let ret_ty = self
-                        .fn_ret
-                        .get(&self.current_fn)
-                        .cloned()
-                        .unwrap_or(Ty::Void);
-                    let ex = self.coerce_expr(e, &ret_ty);
-                    if self.defer_stack.is_empty() && self.trace_stack.is_empty() {
-                        self.out.push_str(&format!("{}return {};\n", pad, ex));
-                    } else {
-                        let tmp = self.fresh_temp();
-                        self.out
-                            .push_str(&format!("{}{} {} = {};\n", pad, c_ty(&ret_ty), tmp, ex));
-                        self.emit_defers(ind);
-                        self.emit_trace_ends(ind);
-                        self.out.push_str(&format!("{}return {};\n", pad, tmp));
+            Stmt::Return(e) => {
+                if let Some(spawn_ret) = self.in_spawn_ret.clone() {
+                    match e {
+                        Some(e) => {
+                            let ex = self.coerce_expr(e, &spawn_ret);
+                            if spawn_ret != Ty::Void {
+                                let tmp = self.fresh_temp();
+                                self.out.push_str(&format!(
+                                    "{}{} {} = {};\n",
+                                    pad,
+                                    c_ty(&spawn_ret),
+                                    tmp,
+                                    ex
+                                ));
+                                self.emit_defers(ind);
+                                self.emit_trace_ends(ind);
+                                self.out
+                                    .push_str(&format!("{}_t->base.result = {};\n", pad, tmp));
+                            } else {
+                                self.out.push_str(&format!("{}(void)({});\n", pad, ex));
+                                self.emit_defers(ind);
+                                self.emit_trace_ends(ind);
+                            }
+                            self.out.push_str(&format!("{}return NULL;\n", pad));
+                        }
+                        None => {
+                            self.emit_defers(ind);
+                            self.emit_trace_ends(ind);
+                            self.out.push_str(&format!("{}return NULL;\n", pad));
+                        }
+                    }
+                } else {
+                    match e {
+                        Some(e) => {
+                            let ret_ty = self
+                                .fn_ret
+                                .get(&self.current_fn)
+                                .cloned()
+                                .unwrap_or(Ty::Void);
+                            let ex = self.coerce_expr(e, &ret_ty);
+                            if self.defer_stack.is_empty() && self.trace_stack.is_empty() {
+                                self.out.push_str(&format!("{}return {};\n", pad, ex));
+                            } else {
+                                let tmp = self.fresh_temp();
+                                self.out.push_str(&format!(
+                                    "{}{} {} = {};\n",
+                                    pad,
+                                    c_ty(&ret_ty),
+                                    tmp,
+                                    ex
+                                ));
+                                self.emit_defers(ind);
+                                self.emit_trace_ends(ind);
+                                self.out.push_str(&format!("{}return {};\n", pad, tmp));
+                            }
+                        }
+                        None => {
+                            self.emit_defers(ind);
+                            self.emit_trace_ends(ind);
+                            if self.current_fn == "main" {
+                                self.out.push_str(&format!("{}return 0;\n", pad));
+                            } else {
+                                self.out.push_str(&format!("{}return;\n", pad));
+                            }
+                        }
                     }
                 }
-                None => {
-                    self.emit_defers(ind);
-                    self.emit_trace_ends(ind);
-                    if self.current_fn == "main" {
-                        self.out.push_str(&format!("{}return 0;\n", pad));
-                    } else {
-                        self.out.push_str(&format!("{}return;\n", pad));
-                    }
-                }
-            },
+            }
             Stmt::Break { label, value } => {
                 let frame = if let Some(lbl) = label {
                     self.loop_labels
@@ -1544,6 +1708,10 @@ static double velox_py_call_f64(const char *module_name,
                     res_var: None,
                 });
                 self.out.push_str(&format!("{}while ({}) {{\n", pad, cx));
+                if self.in_timeout {
+                    self.out
+                        .push_str(&format!("{}  pthread_testcancel();\n", pad));
+                }
                 for s in b {
                     self.emit_stmt(s, ind + 1);
                 }
@@ -1573,6 +1741,224 @@ static double velox_py_call_f64(const char *module_name,
                 body,
             } => {
                 self.emit_parallel_for(var, start, end, *inclusive, body, ind);
+            }
+            Stmt::Lock { name, body } => {
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let mutex_name = if let Some(n) = name {
+                    let m = mangle_c_name("velox_nlock_", n);
+                    if self.named_locks.insert(m.clone()) {
+                        self.hoisted_defs.push_str(&format!(
+                            "static pthread_mutex_t {} = PTHREAD_MUTEX_INITIALIZER;\n",
+                            m
+                        ));
+                    }
+                    m
+                } else {
+                    "velox_global_lock".to_string()
+                };
+                let saved = self.var_ty.clone();
+                self.out.push_str(&format!("{}{{\n", pad));
+                self.out
+                    .push_str(&format!("{}  pthread_mutex_lock(&{});\n", pad, mutex_name));
+                self.out.push_str(&format!(
+                    "{}  pthread_mutex_t *_lk_{} __attribute__((cleanup(velox_unlock_mutex))) = &{};\n",
+                    pad, id, mutex_name
+                ));
+                self.out.push_str(&format!("{}  (void)_lk_{};\n", pad, id));
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.out.push_str(&format!("{}}}\n", pad));
+                self.var_ty = saved;
+            }
+            Stmt::Once(body) => {
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let saved = self.var_ty.clone();
+                self.out.push_str(&format!("{}{{\n", pad));
+                self.out.push_str(&format!(
+                    "{}  static pthread_mutex_t _om_{id} = PTHREAD_MUTEX_INITIALIZER;\n{}  static int _od_{id} = 0;\n{}  pthread_mutex_lock(&_om_{id});\n{}  pthread_mutex_t *_og_{id} __attribute__((cleanup(velox_unlock_mutex))) = &_om_{id};\n{}  (void)_og_{id};\n{}  if (!_od_{id}) {{\n{}    _od_{id} = 1;\n",
+                    pad, pad, pad, pad, pad, pad, pad,
+                    id = id
+                ));
+                for st in body {
+                    self.emit_stmt(st, ind + 2);
+                }
+                self.out.push_str(&format!("{}  }}\n{}}}\n", pad, pad));
+                self.var_ty = saved;
+            }
+            Stmt::Timeout {
+                ms,
+                body,
+                else_body,
+            } => {
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let ms_c = self.expr(ms);
+                let mut free_vars = HashSet::new();
+                let mut bound = HashSet::new();
+                collect_free_vars_stmts(body, &mut bound, &mut free_vars);
+                let mut captures: Vec<(String, Ty)> = free_vars
+                    .into_iter()
+                    .filter(|v| !self.static_ty.contains_key(v))
+                    .filter_map(|v| self.var_ty.get(&v).cloned().map(|t| (v, t)))
+                    .collect();
+                captures.sort_by(|a, b| a.0.cmp(&b.0));
+
+                // Emit worker body into a temporary buffer
+                let saved_out = std::mem::take(&mut self.out);
+                let saved_vars = self.var_ty.clone();
+                let saved_defers = std::mem::take(&mut self.defer_stack);
+                let saved_traces = std::mem::take(&mut self.trace_stack);
+                let saved_loops = std::mem::take(&mut self.loop_labels);
+                let saved_tx = std::mem::take(&mut self.tx_stack);
+                let saved_spawn = self.in_spawn_ret.take();
+                let saved_timeout = self.in_timeout;
+                self.in_spawn_ret = Some(Ty::Void);
+                self.in_timeout = true;
+                for st in body {
+                    self.emit_stmt(st, 1);
+                }
+                let worker_body = std::mem::replace(&mut self.out, saved_out);
+                self.var_ty = saved_vars;
+                self.defer_stack = saved_defers;
+                self.trace_stack = saved_traces;
+                self.loop_labels = saved_loops;
+                self.tx_stack = saved_tx;
+                self.in_spawn_ret = saved_spawn;
+                self.in_timeout = saved_timeout;
+
+                // Hoist struct and worker function
+                let mut def = format!(
+                    "typedef struct {{\n  pthread_mutex_t mtx;\n  pthread_cond_t cond;\n  int done;\n"
+                );
+                for (vn, vt) in &captures {
+                    def.push_str(&format!("  {} *{};\n", c_ty(vt), c_var_name(vn)));
+                }
+                def.push_str(&format!("}} velox_to_{id};\n", id = id));
+                def.push_str(&format!(
+                    "static void *velox_to_fn_{id}(void *_arg) {{\n  pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);\n  pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);\n  velox_to_{id} *_ctx = (velox_to_{id}*)_arg;\n  (void)_ctx;\n",
+                    id = id
+                ));
+                for (vn, _) in &captures {
+                    let cv = c_var_name(vn);
+                    def.push_str(&format!("#define {cv} (*_ctx->{cv})\n", cv = cv));
+                }
+                def.push_str(&worker_body);
+                for (vn, _) in &captures {
+                    let cv = c_var_name(vn);
+                    def.push_str(&format!("#undef {cv}\n", cv = cv));
+                }
+                def.push_str(
+                    "  pthread_mutex_lock(&_ctx->mtx);\n  _ctx->done = 1;\n  pthread_cond_signal(&_ctx->cond);\n  pthread_mutex_unlock(&_ctx->mtx);\n  return NULL;\n}\n",
+                );
+                self.hoisted_defs.push_str(&def);
+
+                // Emit call site
+                self.out.push_str(&format!(
+                    "{pad}{{\n{pad}  int64_t _toms_{id} = {ms_c};\n{pad}  velox_to_{id} _to_{id};\n{pad}  memset(&_to_{id}, 0, sizeof(_to_{id}));\n{pad}  pthread_mutex_init(&_to_{id}.mtx, NULL);\n{pad}  pthread_cond_init(&_to_{id}.cond, NULL);\n",
+                    pad = pad,
+                    id = id,
+                    ms_c = ms_c
+                ));
+                for (vn, _) in &captures {
+                    let cv = c_var_name(vn);
+                    self.out.push_str(&format!(
+                        "{pad}  _to_{id}.{cv} = &{cv};\n",
+                        pad = pad,
+                        id = id,
+                        cv = cv
+                    ));
+                }
+                self.out.push_str(&format!(
+                    "{pad}  pthread_t _totid_{id};\n{pad}  pthread_create(&_totid_{id}, NULL, velox_to_fn_{id}, &_to_{id});\n{pad}  struct timespec _ts_{id};\n{pad}  clock_gettime(CLOCK_REALTIME, &_ts_{id});\n{pad}  if (_toms_{id} > 0) {{\n{pad}    _ts_{id}.tv_sec += _toms_{id} / 1000;\n{pad}    _ts_{id}.tv_nsec += (_toms_{id} % 1000) * 1000000L;\n{pad}    if (_ts_{id}.tv_nsec >= 1000000000L) {{ _ts_{id}.tv_sec += 1; _ts_{id}.tv_nsec -= 1000000000L; }}\n{pad}  }}\n{pad}  pthread_mutex_lock(&_to_{id}.mtx);\n{pad}  while (!_to_{id}.done) {{\n{pad}    int _rc_{id} = pthread_cond_timedwait(&_to_{id}.cond, &_to_{id}.mtx, &_ts_{id});\n{pad}    if (_rc_{id} == ETIMEDOUT) break;\n{pad}  }}\n{pad}  int _timed_out_{id} = !_to_{id}.done;\n{pad}  pthread_mutex_unlock(&_to_{id}.mtx);\n{pad}  if (_timed_out_{id}) {{\n{pad}    pthread_cancel(_totid_{id});\n{pad}    pthread_join(_totid_{id}, NULL);\n{pad}  }} else {{\n{pad}    pthread_join(_totid_{id}, NULL);\n{pad}  }}\n{pad}  pthread_mutex_destroy(&_to_{id}.mtx);\n{pad}  pthread_cond_destroy(&_to_{id}.cond);\n",
+                    pad = pad,
+                    id = id
+                ));
+                if !else_body.is_empty() {
+                    self.out.push_str(&format!(
+                        "{pad}  if (_timed_out_{id}) {{\n",
+                        pad = pad,
+                        id = id
+                    ));
+                    let saved_else = self.var_ty.clone();
+                    for st in else_body {
+                        self.emit_stmt(st, ind + 2);
+                    }
+                    self.var_ty = saved_else;
+                    self.out.push_str(&format!("{pad}  }}\n", pad = pad));
+                }
+                self.out.push_str(&format!("{pad}}}\n", pad = pad));
+            }
+            Stmt::Transaction { body, else_body } => {
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let mut mutated = HashSet::new();
+                let mut bound = HashSet::new();
+                collect_assigned_outer_vars(body, &mut bound, &mut mutated);
+                let mut targets: Vec<(String, Ty)> = mutated
+                    .into_iter()
+                    .filter_map(|v| self.var_ty.get(&v).cloned().map(|t| (v, t)))
+                    .collect();
+                targets.sort_by(|a, b| a.0.cmp(&b.0));
+
+                self.out.push_str(&format!("{pad}{{\n", pad = pad));
+                let mut snapshots = Vec::new();
+                for (idx, (vn, vt)) in targets.iter().enumerate() {
+                    let cv = c_var_name(vn);
+                    let snap = format!("_txs_{}_{}", id, idx);
+                    self.out.push_str(&format!(
+                        "{pad}  {} {} = {};\n",
+                        c_ty(vt),
+                        snap,
+                        cv,
+                        pad = pad
+                    ));
+                    snapshots.push((cv, snap));
+                }
+                let rb_flag = format!("_txrb_{}", id);
+                let end_label = format!("_txend_{}", id);
+                self.out.push_str(&format!(
+                    "{pad}  int {rb} = 0;\n{pad}  (void){rb};\n",
+                    pad = pad,
+                    rb = rb_flag
+                ));
+                self.tx_stack.push(TxFrame {
+                    snapshots,
+                    end_label: end_label.clone(),
+                    rb_flag: rb_flag.clone(),
+                });
+                let saved = self.var_ty.clone();
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.var_ty = saved;
+                self.tx_stack.pop();
+                self.out
+                    .push_str(&format!("{pad}  {lbl}:;\n", pad = pad, lbl = end_label));
+                if !else_body.is_empty() {
+                    self.out
+                        .push_str(&format!("{pad}  if ({rb}) {{\n", pad = pad, rb = rb_flag));
+                    let saved_else = self.var_ty.clone();
+                    for st in else_body {
+                        self.emit_stmt(st, ind + 2);
+                    }
+                    self.var_ty = saved_else;
+                    self.out.push_str(&format!("{pad}  }}\n", pad = pad));
+                }
+                self.out.push_str(&format!("{pad}}}\n", pad = pad));
+            }
+            Stmt::Rollback => {
+                if let Some(frame) = self.tx_stack.last().cloned() {
+                    for (cv, snap) in &frame.snapshots {
+                        self.out.push_str(&format!("{}{} = {};\n", pad, cv, snap));
+                    }
+                    self.out
+                        .push_str(&format!("{}{} = 1;\n", pad, frame.rb_flag));
+                    self.out
+                        .push_str(&format!("{}goto {};\n", pad, frame.end_label));
+                }
             }
         }
     }
@@ -1631,6 +2017,10 @@ static double velox_py_call_f64(const char *module_name,
             e = bound
         ));
 
+        if self.in_timeout {
+            self.out
+                .push_str(&format!("{}    pthread_testcancel();\n", pad));
+        }
         for stmt in body {
             self.emit_stmt(stmt, ind + 2);
         }
@@ -1711,6 +2101,10 @@ static double velox_py_call_f64(const char *module_name,
             index
         ));
 
+        if self.in_timeout {
+            self.out
+                .push_str(&format!("{}    pthread_testcancel();\n", pad));
+        }
         for stmt in body {
             self.emit_stmt(stmt, ind + 2);
         }
@@ -1837,6 +2231,30 @@ static double velox_py_call_f64(const char *module_name,
             Expr::Try(inner) => match self.expr_ty(inner) {
                 Ty::Result(ok_t, _) => *ok_t,
                 Ty::Option(inner_t) => *inner_t,
+                other => other,
+            },
+            Expr::Spawn { body, expr } => {
+                let mut inner_vars = self.var_ty.clone();
+                let mut ret_ty = None;
+                infer_spawn_body_ret_ty(
+                    body,
+                    &mut inner_vars,
+                    &self.struct_fields,
+                    &self.fn_ret,
+                    &mut ret_ty,
+                );
+                let final_ret = if let Some(ex) = expr {
+                    let saved = self.var_ty.clone();
+                    // temporarily evaluate expr type using inner_vars via helper
+                    let _ = saved;
+                    infer_expr_ty_with(&inner_vars, &self.struct_fields, &self.fn_ret, ex)
+                } else {
+                    ret_ty.unwrap_or(Ty::Void)
+                };
+                Ty::Task(Box::new(final_ret))
+            }
+            Expr::Join(inner) => match self.expr_ty(inner) {
+                Ty::Task(t) => *t,
                 other => other,
             },
             Expr::EnumInit { enum_name, .. } => Ty::Enum(enum_name.clone().unwrap_or_default()),
@@ -2194,6 +2612,117 @@ static double velox_py_call_f64(const char *module_name,
             Expr::Deref(inner) => format!("(*({}))", self.expr(inner)),
             Expr::Cast(inner, target) => {
                 format!("(({})({}))", c_ty(target), self.expr(inner))
+            }
+            Expr::Spawn { body, expr } => {
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let task_ty = self.expr_ty(e);
+                let ret_ty = match task_ty {
+                    Ty::Task(inner) => *inner,
+                    _ => Ty::Void,
+                };
+                let handle_c = task_c_name(&ret_ty);
+
+                let mut free_vars = HashSet::new();
+                let mut bound = HashSet::new();
+                collect_free_vars_stmts(body, &mut bound, &mut free_vars);
+                if let Some(ex) = expr {
+                    collect_free_vars_expr(ex, &bound, &mut free_vars);
+                }
+                let mut captures: Vec<(String, Ty)> = free_vars
+                    .into_iter()
+                    .filter(|v| !self.static_ty.contains_key(v))
+                    .filter_map(|v| self.var_ty.get(&v).cloned().map(|t| (v, t)))
+                    .collect();
+                captures.sort_by(|a, b| a.0.cmp(&b.0));
+
+                let saved_out = std::mem::take(&mut self.out);
+                let saved_vars = self.var_ty.clone();
+                let saved_defers = std::mem::take(&mut self.defer_stack);
+                let saved_traces = std::mem::take(&mut self.trace_stack);
+                let saved_loops = std::mem::take(&mut self.loop_labels);
+                let saved_tx = std::mem::take(&mut self.tx_stack);
+                let saved_spawn = self.in_spawn_ret.replace(ret_ty.clone());
+
+                for st in body {
+                    self.emit_stmt(st, 1);
+                }
+                if let Some(ex) = expr {
+                    let ex_c = self.coerce_expr(ex, &ret_ty);
+                    if ret_ty != Ty::Void {
+                        self.out
+                            .push_str(&format!("  _t->base.result = {};\n", ex_c));
+                    } else {
+                        self.out.push_str(&format!("  (void)({});\n", ex_c));
+                    }
+                }
+                self.emit_defers(1);
+                self.emit_trace_ends(1);
+                let worker_body = std::mem::replace(&mut self.out, saved_out);
+                self.var_ty = saved_vars;
+                self.defer_stack = saved_defers;
+                self.trace_stack = saved_traces;
+                self.loop_labels = saved_loops;
+                self.tx_stack = saved_tx;
+                self.in_spawn_ret = saved_spawn;
+
+                let mut def = format!(
+                    "typedef struct {{\n  {handle_c} base;\n",
+                    handle_c = handle_c
+                );
+                for (vn, vt) in &captures {
+                    def.push_str(&format!("  {} {};\n", c_ty(vt), c_var_name(vn)));
+                }
+                def.push_str(&format!("}} velox_task_site_{id};\n", id = id));
+                def.push_str(&format!(
+                    "static void *velox_task_fn_{id}(void *_arg) {{\n  velox_task_site_{id} *_t = (velox_task_site_{id}*)_arg;\n  (void)_t;\n",
+                    id = id
+                ));
+                for (vn, vt) in &captures {
+                    let cv = c_var_name(vn);
+                    def.push_str(&format!("  {} {cv} = _t->{cv};\n", c_ty(vt), cv = cv));
+                }
+                def.push_str(&worker_body);
+                def.push_str("  return NULL;\n}\n");
+                self.hoisted_defs.push_str(&def);
+
+                let mut call = format!(
+                    "({{ velox_task_site_{id} *_h = (velox_task_site_{id}*)calloc(1, sizeof(velox_task_site_{id})); ",
+                    id = id
+                );
+                for (vn, _) in &captures {
+                    let cv = c_var_name(vn);
+                    call.push_str(&format!("_h->{cv} = {cv}; ", cv = cv));
+                }
+                call.push_str(&format!(
+                    "pthread_create(&_h->base.tid, NULL, velox_task_fn_{id}, _h); &_h->base; }})",
+                    id = id
+                ));
+                call
+            }
+            Expr::Join(inner) => {
+                let inner_ty = self.expr_ty(inner);
+                let ret_ty = match inner_ty {
+                    Ty::Task(t) => *t,
+                    other => other,
+                };
+                let handle_c = task_c_name(&ret_ty);
+                let inner_c = self.expr(inner);
+                if ret_ty == Ty::Void {
+                    format!(
+                        "({{ {handle_c} *_jh = {inner_c}; pthread_join(_jh->tid, NULL); free(_jh); (void)0; }})",
+                        handle_c = handle_c,
+                        inner_c = inner_c
+                    )
+                } else {
+                    let ret_c = c_ty(&ret_ty);
+                    format!(
+                        "({{ {handle_c} *_jh = {inner_c}; pthread_join(_jh->tid, NULL); {ret_c} _jr = _jh->result; free(_jh); _jr; }})",
+                        handle_c = handle_c,
+                        inner_c = inner_c,
+                        ret_c = ret_c
+                    )
+                }
             }
             Expr::Fuse { source, stages } => {
                 let elem_ty = match self.expr_ty(source) {
@@ -3539,7 +4068,12 @@ fn ty_mangle_tag(t: &Ty) -> String {
         }
         Ty::Ref(inner) => format!("ref_{}", ty_mangle_tag(inner)),
         Ty::MutRef(inner) => format!("mref_{}", ty_mangle_tag(inner)),
+        Ty::Task(inner) => format!("task_{}", ty_mangle_tag(inner)),
     }
+}
+
+fn task_c_name(inner: &Ty) -> String {
+    format!("velox_task_h_{}", ty_mangle_tag(inner))
 }
 
 fn tuple_c_name(elems: &[Ty]) -> String {
@@ -3573,6 +4107,7 @@ fn ty_deps_satisfied(ty: &Ty, structs: &HashSet<String>, composites: &HashSet<St
         }
         Ty::Result(ok, err) => composites.contains(&result_c_name(ok, err)),
         Ty::Union(variants) => composites.contains(&union_c_name(variants)),
+        Ty::Task(inner) => composites.contains(&task_c_name(inner)),
         _ => true,
     }
 }
@@ -3612,6 +4147,15 @@ fn register_tuple_ty(ty: &Ty, seen: &mut HashSet<String>, out: &mut Vec<Ty>) {
                 out.push(ty.clone());
             }
         }
+        Ty::Task(inner) => {
+            if **inner != Ty::Void {
+                register_tuple_ty(inner, seen, out);
+            }
+            let name = task_c_name(inner);
+            if seen.insert(name) {
+                out.push(ty.clone());
+            }
+        }
         Ty::Ref(inner) | Ty::MutRef(inner) | Ty::List(inner) => {
             register_tuple_ty(inner, seen, out);
         }
@@ -3641,6 +4185,32 @@ fn collect_expr_tuples(
         }
         Expr::Neg(inner) => collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out),
         Expr::Str(_) => Ty::Str,
+        Expr::Spawn { body, expr } => {
+            let mut inner_vars = var_ty.clone();
+            collect_stmt_tuples(body, &mut inner_vars, struct_fields, fn_ret, seen, out);
+            let mut ret_ty = None;
+            infer_spawn_body_ret_ty(
+                body,
+                &mut var_ty.clone(),
+                struct_fields,
+                fn_ret,
+                &mut ret_ty,
+            );
+            let final_ret = if let Some(ex) = expr {
+                collect_expr_tuples(ex, &inner_vars, struct_fields, fn_ret, seen, out)
+            } else {
+                ret_ty.unwrap_or(Ty::Void)
+            };
+            let t = Ty::Task(Box::new(final_ret));
+            register_tuple_ty(&t, seen, out);
+            t
+        }
+        Expr::Join(inner) => {
+            match collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out) {
+                Ty::Task(t) => *t,
+                other => other,
+            }
+        }
         Expr::Ok(inner) => {
             let it = collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out);
             let r = Ty::Result(Box::new(it), Box::new(Ty::Void));
@@ -4078,9 +4648,40 @@ fn collect_stmt_tuples(
                 collect_expr_tuples(values, var_ty, struct_fields, fn_ret, seen, out);
                 var_ty.insert(name.clone(), Ty::List(Box::new(Ty::F64)));
             }
+            Stmt::Lock { body, .. } | Stmt::Once(body) => {
+                collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+            }
+            Stmt::Timeout {
+                ms,
+                body,
+                else_body,
+            } => {
+                collect_expr_tuples(ms, var_ty, struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(
+                    else_body,
+                    &mut var_ty.clone(),
+                    struct_fields,
+                    fn_ret,
+                    seen,
+                    out,
+                );
+            }
+            Stmt::Transaction { body, else_body } => {
+                collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(
+                    else_body,
+                    &mut var_ty.clone(),
+                    struct_fields,
+                    fn_ret,
+                    seen,
+                    out,
+                );
+            }
             Stmt::Return(None)
             | Stmt::Break { .. }
             | Stmt::Continue { .. }
+            | Stmt::Rollback
             | Stmt::ForeignBlock { .. } => {}
         }
     }
@@ -4105,17 +4706,42 @@ fn collect_program_composites(
             register_tuple_ty(ty, &mut seen, &mut out);
         }
     }
+    let mut static_vars = HashMap::new();
+    for st in &p.statics {
+        let inferred = collect_expr_tuples(
+            &st.init,
+            &static_vars,
+            struct_fields,
+            fn_ret,
+            &mut seen,
+            &mut out,
+        );
+        let ty = st.ty.clone().unwrap_or(inferred);
+        register_tuple_ty(&ty, &mut seen, &mut out);
+        static_vars.insert(st.name.clone(), ty);
+    }
     for f in &p.fns {
         for (_, ty) in &f.params {
             register_tuple_ty(ty, &mut seen, &mut out);
         }
         register_tuple_ty(&f.ret, &mut seen, &mut out);
-        let mut var_ty = HashMap::new();
+        let mut var_ty = static_vars.clone();
         for (n, ty) in &f.params {
             var_ty.insert(n.clone(), ty.clone());
         }
         collect_stmt_tuples(
             &f.body,
+            &mut var_ty,
+            struct_fields,
+            fn_ret,
+            &mut seen,
+            &mut out,
+        );
+    }
+    for t in &p.tests {
+        let mut var_ty = static_vars.clone();
+        collect_stmt_tuples(
+            &t.body,
             &mut var_ty,
             struct_fields,
             fn_ret,
@@ -4155,6 +4781,7 @@ fn c_ty(t: &Ty) -> String {
         Ty::Tuple(elems) => tuple_c_name(elems),
         Ty::Ref(inner) => format!("const {}*", c_ty(inner)),
         Ty::MutRef(inner) => format!("{}*", c_ty(inner)),
+        Ty::Task(inner) => format!("{}*", task_c_name(inner)),
     }
 }
 
@@ -4588,5 +5215,424 @@ mod c_string_escape_tests {
     #[test]
     fn preserves_printable_unicode() {
         assert_eq!(escape_c_string("Velox 中文 🚀"), "Velox 中文 🚀");
+    }
+}
+
+fn infer_expr_ty_with(
+    var_ty: &HashMap<String, Ty>,
+    struct_fields: &HashMap<String, HashMap<String, Ty>>,
+    fn_ret: &HashMap<String, Ty>,
+    e: &Expr,
+) -> Ty {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    collect_expr_tuples(e, var_ty, struct_fields, fn_ret, &mut seen, &mut out)
+}
+
+fn infer_spawn_body_ret_ty(
+    stmts: &[Stmt],
+    var_ty: &mut HashMap<String, Ty>,
+    struct_fields: &HashMap<String, HashMap<String, Ty>>,
+    fn_ret: &HashMap<String, Ty>,
+    found: &mut Option<Ty>,
+) {
+    for s in stmts {
+        match s {
+            Stmt::Let { name, ty, init, .. } => {
+                let t = ty
+                    .clone()
+                    .unwrap_or_else(|| infer_expr_ty_with(var_ty, struct_fields, fn_ret, init));
+                var_ty.insert(name.clone(), t);
+            }
+            Stmt::Return(Some(e)) => {
+                if found.is_none() {
+                    *found = Some(infer_expr_ty_with(var_ty, struct_fields, fn_ret, e));
+                }
+            }
+            Stmt::If(_, t, e) => {
+                infer_spawn_body_ret_ty(t, &mut var_ty.clone(), struct_fields, fn_ret, found);
+                infer_spawn_body_ret_ty(e, &mut var_ty.clone(), struct_fields, fn_ret, found);
+            }
+            Stmt::While(_, b)
+            | Stmt::Guard { else_body: b, .. }
+            | Stmt::Unless { body: b, .. }
+            | Stmt::Until { body: b, .. }
+            | Stmt::Repeat { body: b, .. }
+            | Stmt::Bench { body: b, .. }
+            | Stmt::Retry { body: b, .. }
+            | Stmt::Trace(b)
+            | Stmt::Lock { body: b, .. }
+            | Stmt::Once(b) => {
+                infer_spawn_body_ret_ty(b, &mut var_ty.clone(), struct_fields, fn_ret, found);
+            }
+            Stmt::Timeout {
+                body, else_body, ..
+            }
+            | Stmt::Transaction { body, else_body } => {
+                infer_spawn_body_ret_ty(body, &mut var_ty.clone(), struct_fields, fn_ret, found);
+                infer_spawn_body_ret_ty(
+                    else_body,
+                    &mut var_ty.clone(),
+                    struct_fields,
+                    fn_ret,
+                    found,
+                );
+            }
+            Stmt::For { var, body, .. } | Stmt::ParallelFor { var, body, .. } => {
+                let mut inner = var_ty.clone();
+                inner.insert(var.clone(), Ty::I64);
+                infer_spawn_body_ret_ty(body, &mut inner, struct_fields, fn_ret, found);
+            }
+            Stmt::ForEach { var, body, .. } => {
+                let mut inner = var_ty.clone();
+                inner.insert(var.clone(), Ty::I64);
+                infer_spawn_body_ret_ty(body, &mut inner, struct_fields, fn_ret, found);
+            }
+            Stmt::Labeled(_, inner) => {
+                infer_spawn_body_ret_ty(
+                    std::slice::from_ref(inner),
+                    &mut var_ty.clone(),
+                    struct_fields,
+                    fn_ret,
+                    found,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_free_vars_stmts(stmts: &[Stmt], bound: &mut HashSet<String>, out: &mut HashSet<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Let { name, init, .. } => {
+                collect_free_vars_expr(init, bound, out);
+                bound.insert(name.clone());
+            }
+            Stmt::LetTuple { bindings, init, .. } => {
+                collect_free_vars_expr(init, bound, out);
+                for (n, _) in bindings {
+                    bound.insert(n.clone());
+                }
+            }
+            Stmt::LetStruct { fields, init, .. } => {
+                collect_free_vars_expr(init, bound, out);
+                for (_, n, _) in fields {
+                    bound.insert(n.clone());
+                }
+            }
+            Stmt::Assign(name, val) => {
+                if !bound.contains(name) {
+                    out.insert(name.clone());
+                }
+                collect_free_vars_expr(val, bound, out);
+            }
+            Stmt::FieldAssign(target, value) => {
+                collect_free_vars_expr(target, bound, out);
+                collect_free_vars_expr(value, bound, out);
+            }
+            Stmt::IndexAssign(target, index, value) => {
+                collect_free_vars_expr(target, bound, out);
+                collect_free_vars_expr(index, bound, out);
+                collect_free_vars_expr(value, bound, out);
+            }
+            Stmt::DerefAssign(a, b) => {
+                collect_free_vars_expr(a, bound, out);
+                collect_free_vars_expr(b, bound, out);
+            }
+            Stmt::Return(Some(e)) | Stmt::Expr(e) => {
+                collect_free_vars_expr(e, bound, out);
+            }
+            Stmt::Break { value: Some(e), .. } => {
+                collect_free_vars_expr(e, bound, out);
+            }
+            Stmt::If(c, t, e) => {
+                collect_free_vars_expr(c, bound, out);
+                collect_free_vars_stmts(t, &mut bound.clone(), out);
+                collect_free_vars_stmts(e, &mut bound.clone(), out);
+            }
+            Stmt::While(c, b)
+            | Stmt::Guard {
+                cond: c,
+                else_body: b,
+            }
+            | Stmt::Unless { cond: c, body: b }
+            | Stmt::Until { cond: c, body: b }
+            | Stmt::Repeat { count: c, body: b }
+            | Stmt::Bench { label: c, body: b }
+            | Stmt::Retry { count: c, body: b } => {
+                collect_free_vars_expr(c, bound, out);
+                collect_free_vars_stmts(b, &mut bound.clone(), out);
+            }
+            Stmt::For {
+                var,
+                start,
+                end,
+                body,
+                ..
+            }
+            | Stmt::ParallelFor {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                collect_free_vars_expr(start, bound, out);
+                collect_free_vars_expr(end, bound, out);
+                let mut inner = bound.clone();
+                inner.insert(var.clone());
+                collect_free_vars_stmts(body, &mut inner, out);
+            }
+            Stmt::ForEach { var, iter, body } => {
+                collect_free_vars_expr(iter, bound, out);
+                let mut inner = bound.clone();
+                inner.insert(var.clone());
+                collect_free_vars_stmts(body, &mut inner, out);
+            }
+            Stmt::Batch {
+                var,
+                source,
+                size,
+                body,
+            } => {
+                collect_free_vars_expr(source, bound, out);
+                collect_free_vars_expr(size, bound, out);
+                let mut inner = bound.clone();
+                inner.insert(var.clone());
+                collect_free_vars_stmts(body, &mut inner, out);
+            }
+            Stmt::TensorDecl { name, values, .. } => {
+                collect_free_vars_expr(values, bound, out);
+                bound.insert(name.clone());
+            }
+            Stmt::Defer(b) | Stmt::Trace(b) | Stmt::Lock { body: b, .. } | Stmt::Once(b) => {
+                collect_free_vars_stmts(b, &mut bound.clone(), out);
+            }
+            Stmt::Timeout {
+                ms,
+                body,
+                else_body,
+            } => {
+                collect_free_vars_expr(ms, bound, out);
+                collect_free_vars_stmts(body, &mut bound.clone(), out);
+                collect_free_vars_stmts(else_body, &mut bound.clone(), out);
+            }
+            Stmt::Transaction { body, else_body } => {
+                collect_free_vars_stmts(body, &mut bound.clone(), out);
+                collect_free_vars_stmts(else_body, &mut bound.clone(), out);
+            }
+            Stmt::Labeled(_, inner) => {
+                collect_free_vars_stmts(std::slice::from_ref(inner), &mut bound.clone(), out);
+            }
+            Stmt::Return(None)
+            | Stmt::Break { value: None, .. }
+            | Stmt::Continue { .. }
+            | Stmt::Rollback
+            | Stmt::ForeignBlock { .. } => {}
+        }
+    }
+}
+
+fn collect_free_vars_expr(e: &Expr, bound: &HashSet<String>, out: &mut HashSet<String>) {
+    match e {
+        Expr::Located(inner, _)
+        | Expr::Not(inner)
+        | Expr::Neg(inner)
+        | Expr::Ok(inner)
+        | Expr::Err(inner)
+        | Expr::Ref(inner)
+        | Expr::MutRef(inner)
+        | Expr::Deref(inner)
+        | Expr::Try(inner)
+        | Expr::Cast(inner, _)
+        | Expr::Spread(inner)
+        | Expr::Field(inner, _)
+        | Expr::OptField(inner, _)
+        | Expr::Join(inner) => collect_free_vars_expr(inner, bound, out),
+        Expr::Var(name) => {
+            if !bound.contains(name) {
+                out.insert(name.clone());
+            }
+        }
+        Expr::Bin(a, _, b)
+        | Expr::Index(a, b)
+        | Expr::NullCoalesce(a, b)
+        | Expr::Range {
+            start: a, end: b, ..
+        } => {
+            collect_free_vars_expr(a, bound, out);
+            collect_free_vars_expr(b, bound, out);
+        }
+        Expr::Ternary(c, y, n) => {
+            collect_free_vars_expr(c, bound, out);
+            collect_free_vars_expr(y, bound, out);
+            collect_free_vars_expr(n, bound, out);
+        }
+        Expr::Call(_, args) | Expr::GenericCall(_, _, args) => {
+            for a in args {
+                collect_free_vars_expr(&a.value, bound, out);
+            }
+        }
+        Expr::PythonCall { args, .. } | Expr::Array(args) | Expr::Tuple(args) => {
+            for a in args {
+                collect_free_vars_expr(a, bound, out);
+            }
+        }
+        Expr::MethodCall(recv, _, args) => {
+            collect_free_vars_expr(recv, bound, out);
+            for a in args {
+                collect_free_vars_expr(a, bound, out);
+            }
+        }
+        Expr::StructInit(_, fields) | Expr::GenericStructInit(_, _, fields) => {
+            for (_, v) in fields {
+                collect_free_vars_expr(v, bound, out);
+            }
+        }
+        Expr::EnumInit { args, .. } => {
+            for a in args {
+                collect_free_vars_expr(a, bound, out);
+            }
+        }
+        Expr::Match(scrut, arms) => {
+            collect_free_vars_expr(scrut, bound, out);
+            for arm in arms {
+                let mut inner = bound.clone();
+                match &arm.pattern {
+                    MatchPattern::Bind(n) | MatchPattern::Ok(n) | MatchPattern::Err(n) => {
+                        inner.insert(n.clone());
+                    }
+                    MatchPattern::Variant { bindings, .. } => {
+                        for b in bindings {
+                            inner.insert(b.clone());
+                        }
+                    }
+                    MatchPattern::Struct { fields, .. } => {
+                        for (_, b) in fields {
+                            inner.insert(b.clone());
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(g) = &arm.guard {
+                    collect_free_vars_expr(g, &inner, out);
+                }
+                collect_free_vars_expr(&arm.value, &inner, out);
+            }
+        }
+        Expr::Switch(scrut, arms) => {
+            collect_free_vars_expr(scrut, bound, out);
+            for arm in arms {
+                for p in &arm.patterns {
+                    collect_free_vars_expr(p, bound, out);
+                }
+                collect_free_vars_expr(&arm.value, bound, out);
+            }
+        }
+        Expr::Loop { body, .. } => {
+            collect_free_vars_stmts(body, &mut bound.clone(), out);
+        }
+        Expr::Fuse { source, stages } => {
+            collect_free_vars_expr(source, bound, out);
+            let mut inner = bound.clone();
+            inner.insert("value".into());
+            for st in stages {
+                match st {
+                    FuseStage::Map(ex) | FuseStage::Filter(ex) => {
+                        collect_free_vars_expr(ex, &inner, out);
+                    }
+                    FuseStage::ReduceSum => {}
+                }
+            }
+        }
+        Expr::Spawn { body, expr } => {
+            let mut inner = bound.clone();
+            collect_free_vars_stmts(body, &mut inner, out);
+            if let Some(ex) = expr {
+                collect_free_vars_expr(ex, &inner, out);
+            }
+        }
+        Expr::Slice(a, b, c, _) => {
+            collect_free_vars_expr(a, bound, out);
+            collect_free_vars_expr(b, bound, out);
+            collect_free_vars_expr(c, bound, out);
+        }
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Null => {}
+    }
+}
+
+fn collect_assigned_outer_vars(
+    stmts: &[Stmt],
+    bound: &mut HashSet<String>,
+    out: &mut HashSet<String>,
+) {
+    for s in stmts {
+        match s {
+            Stmt::Let { name, .. } => {
+                bound.insert(name.clone());
+            }
+            Stmt::LetTuple { bindings, .. } => {
+                for (n, _) in bindings {
+                    bound.insert(n.clone());
+                }
+            }
+            Stmt::LetStruct { fields, .. } => {
+                for (_, n, _) in fields {
+                    bound.insert(n.clone());
+                }
+            }
+            Stmt::TensorDecl { name, .. } => {
+                bound.insert(name.clone());
+            }
+            Stmt::Assign(name, _) => {
+                if !bound.contains(name) {
+                    out.insert(name.clone());
+                }
+            }
+            Stmt::FieldAssign(target, _) => {
+                if let Some(root) = expr_root_var(target) {
+                    if !bound.contains(root) {
+                        out.insert(root.to_string());
+                    }
+                }
+            }
+            Stmt::If(_, t, e) => {
+                collect_assigned_outer_vars(t, &mut bound.clone(), out);
+                collect_assigned_outer_vars(e, &mut bound.clone(), out);
+            }
+            Stmt::While(_, b)
+            | Stmt::Guard { else_body: b, .. }
+            | Stmt::Unless { body: b, .. }
+            | Stmt::Until { body: b, .. }
+            | Stmt::Repeat { body: b, .. }
+            | Stmt::Bench { body: b, .. }
+            | Stmt::Retry { body: b, .. }
+            | Stmt::Defer(b)
+            | Stmt::Trace(b)
+            | Stmt::Lock { body: b, .. }
+            | Stmt::Once(b) => {
+                collect_assigned_outer_vars(b, &mut bound.clone(), out);
+            }
+            Stmt::Timeout {
+                body, else_body, ..
+            }
+            | Stmt::Transaction { body, else_body } => {
+                collect_assigned_outer_vars(body, &mut bound.clone(), out);
+                collect_assigned_outer_vars(else_body, &mut bound.clone(), out);
+            }
+            Stmt::For { var, body, .. }
+            | Stmt::ParallelFor { var, body, .. }
+            | Stmt::ForEach { var, body, .. }
+            | Stmt::Batch { var, body, .. } => {
+                let mut inner = bound.clone();
+                inner.insert(var.clone());
+                collect_assigned_outer_vars(body, &mut inner, out);
+            }
+            Stmt::Labeled(_, inner) => {
+                collect_assigned_outer_vars(std::slice::from_ref(inner), &mut bound.clone(), out);
+            }
+            _ => {}
+        }
     }
 }

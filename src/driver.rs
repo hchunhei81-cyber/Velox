@@ -38,7 +38,9 @@ fn add_python_link_flags(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-use crate::ast::{EnumDef, FnDef, ImplDef, Program, StructDef, TraitDef, TypeAliasDef, Vis};
+use crate::ast::{
+    EnumDef, FnDef, ImplDef, Program, StaticDef, StructDef, TestDef, TraitDef, TypeAliasDef, Vis,
+};
 use crate::ffi::{self, FfiFn};
 use std::collections::HashSet;
 use std::fs;
@@ -143,6 +145,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
             }
         }
     }
+    cmd.arg("-lpthread");
     cmd.args(["-o", out, &cfile]);
     let status = cmd
         .status()
@@ -153,9 +156,74 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn compile_tests(src_path: &str, out: &str) -> Result<(), String> {
+    let mut visited = HashSet::new();
+    let mut active = HashSet::new();
+    let (vx_files, h_files) = collect_files(Path::new(src_path), &mut visited, &mut active)?;
+
+    let (prog, c) = check_and_emit_c_mode(&vx_files, &h_files, true)?;
+    let cfile = format!("{}.c", out);
+    fs::write(&cfile, &c).map_err(|e| format!("cannot write {}: {}", cfile, e))?;
+
+    let openmp = has_openmp();
+    let mut cmd = Command::new("clang");
+    cmd.arg("-O2");
+    if !prog.python_imports.is_empty() {
+        add_python_link_flags(&mut cmd)?;
+    }
+    if openmp {
+        cmd.arg("-fopenmp");
+    } else {
+        cmd.arg("-Wno-unknown-pragmas");
+    }
+    for h in &h_files {
+        if h.file_name().is_some() {
+            if let Some(lib) = ffi::lib_for_header(h) {
+                cmd.arg(format!("-l{}", lib));
+            }
+        }
+    }
+    cmd.arg("-lpthread");
+    cmd.args(["-o", out, &cfile]);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to start clang: {}", e))?;
+    if !status.success() {
+        return Err(format!("clang compilation failed: {}", cfile));
+    }
+    Ok(())
+}
+
+pub fn run_tests(src_path: &str) -> Result<bool, String> {
+    let tmp_bin = std::env::temp_dir().join(format!(
+        "velox_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let out = tmp_bin.to_string_lossy().to_string();
+    compile_tests(src_path, &out)?;
+    let status = Command::new(&out)
+        .status()
+        .map_err(|e| format!("failed to run test binary `{}`: {}", out, e))?;
+    let _ = fs::remove_file(&out);
+    let _ = fs::remove_file(format!("{}.c", out));
+    Ok(status.success())
+}
+
 fn check_and_emit_c(
     vx_files: &[PathBuf],
     h_files: &[PathBuf],
+) -> Result<(Program, String), String> {
+    check_and_emit_c_mode(vx_files, h_files, false)
+}
+
+fn check_and_emit_c_mode(
+    vx_files: &[PathBuf],
+    h_files: &[PathBuf],
+    test_mode: bool,
 ) -> Result<(Program, String), String> {
     let mut vx_fns = Vec::new();
     let mut vx_structs: Vec<StructDef> = Vec::new();
@@ -163,6 +231,8 @@ fn check_and_emit_c(
     let mut vx_traits: Vec<TraitDef> = Vec::new();
     let mut vx_impls: Vec<ImplDef> = Vec::new();
     let mut vx_enums: Vec<EnumDef> = Vec::new();
+    let mut vx_statics: Vec<StaticDef> = Vec::new();
+    let mut vx_tests: Vec<TestDef> = Vec::new();
     let mut python_imports = Vec::new();
     let mut first_src: Option<(String, String)> = None;
     for f in vx_files {
@@ -209,6 +279,12 @@ fn check_and_emit_c(
         for en in &mut prog.enums {
             en.origin = origin.clone();
         }
+        for st in &mut prog.statics {
+            st.origin = origin.clone();
+        }
+        for t in &mut prog.tests {
+            t.origin = origin.clone();
+        }
         python_imports.extend(prog.python_imports);
         vx_fns.extend(prog.fns);
         vx_structs.extend(prog.structs);
@@ -216,6 +292,8 @@ fn check_and_emit_c(
         vx_traits.extend(prog.traits);
         vx_impls.extend(prog.impls);
         vx_enums.extend(prog.enums);
+        vx_statics.extend(prog.statics);
+        vx_tests.extend(prog.tests);
     }
 
     // 2. Extract FFI functions from .h headers
@@ -254,6 +332,8 @@ fn check_and_emit_c(
         traits: vx_traits,
         impls: vx_impls,
         enums: vx_enums,
+        statics: vx_statics,
+        tests: vx_tests,
         python_imports,
     };
     let mut checker = crate::types::Checker::new();
@@ -281,9 +361,15 @@ fn check_and_emit_c(
         traits: prog.traits,
         impls: prog.impls,
         enums: prog.enums,
+        statics: prog.statics,
+        tests: prog.tests,
         python_imports: prog.python_imports,
     };
-    let c = crate::codegen::c::CEmitter::new().emit(&prog)?;
+    let c = if test_mode {
+        crate::codegen::c::CEmitter::new().emit_tests(&prog)?
+    } else {
+        crate::codegen::c::CEmitter::new().emit(&prog)?
+    };
     Ok((prog, c))
 }
 
@@ -387,6 +473,8 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         traits: Vec::new(),
         impls: Vec::new(),
         enums: Vec::new(),
+        statics: Vec::new(),
+        tests: Vec::new(),
         python_imports,
     };
     let mut checker = crate::types::Checker::new();
@@ -408,6 +496,8 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         traits: prog.traits,
         impls: prog.impls,
         enums: prog.enums,
+        statics: prog.statics,
+        tests: prog.tests,
         python_imports: prog.python_imports,
     };
     let c = crate::codegen::c::CEmitter::new().emit(&prog)?;
@@ -441,7 +531,10 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
             }
         }
     }
-    cmd.arg("-o").arg(&libpath).arg(&cfile_path);
+    cmd.arg("-lpthread")
+        .arg("-o")
+        .arg(&libpath)
+        .arg(&cfile_path);
     let status = cmd
         .status()
         .map_err(|e| format!("clang compilation failed: {}", e))?;

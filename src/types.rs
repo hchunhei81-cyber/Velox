@@ -125,6 +125,7 @@ fn ty_mangle(ty: &Ty) -> String {
         }
         Ty::Ref(inner) => format!("ref_{}", ty_mangle(inner)),
         Ty::MutRef(inner) => format!("mref_{}", ty_mangle(inner)),
+        Ty::Task(inner) => format!("task_{}", ty_mangle(inner)),
     }
 }
 
@@ -145,6 +146,7 @@ fn subst_ty(ty: &Ty, map: &HashMap<String, Ty>) -> Ty {
         Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| subst_ty(t, map)).collect()),
         Ty::Ref(inner) => Ty::Ref(Box::new(subst_ty(inner, map))),
         Ty::MutRef(inner) => Ty::MutRef(Box::new(subst_ty(inner, map))),
+        Ty::Task(inner) => Ty::Task(Box::new(subst_ty(inner, map))),
         other => other.clone(),
     }
 }
@@ -157,7 +159,8 @@ fn infer_type_param(pattern: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>) {
         (Ty::List(p), Ty::List(a))
         | (Ty::Option(p), Ty::Option(a))
         | (Ty::Ref(p), Ty::Ref(a))
-        | (Ty::MutRef(p), Ty::MutRef(a)) => infer_type_param(p, a, map),
+        | (Ty::MutRef(p), Ty::MutRef(a))
+        | (Ty::Task(p), Ty::Task(a)) => infer_type_param(p, a, map),
         (Ty::Result(po, pe), Ty::Result(ao, ae)) => {
             if **ao != Ty::Void {
                 infer_type_param(po, ao, map);
@@ -229,9 +232,24 @@ struct LoopFrame {
     is_loop_expr: bool,
 }
 
+#[derive(Clone)]
+struct StaticInfo {
+    var: VarInfo,
+    vis: Vis,
+    origin: String,
+}
+
+fn mod_prefix_of(name: &str) -> &str {
+    match name.rfind("::") {
+        Some(idx) => &name[..idx],
+        None => "",
+    }
+}
+
 pub struct Checker {
     fns: HashMap<String, FnInfo>,
     structs: HashMap<String, StructInfo>,
+    statics: HashMap<String, StaticInfo>,
     enums: HashMap<String, EnumDef>,
     traits: HashMap<String, TraitDef>,
     methods: HashMap<(String, String), String>,
@@ -248,6 +266,9 @@ pub struct Checker {
     loop_stack: RefCell<Vec<LoopFrame>>,
     in_defer: Cell<bool>,
     parallel_depth: Cell<usize>,
+    tx_depth: Cell<usize>,
+    current_mod: RefCell<String>,
+    spawn_ret_stack: RefCell<Vec<Option<Ty>>>,
 }
 
 fn strip_located(mut expr: &Expr) -> &Expr {
@@ -340,6 +361,7 @@ impl Checker {
         Self {
             fns,
             structs: HashMap::new(),
+            statics: HashMap::new(),
             enums: HashMap::new(),
             traits: HashMap::new(),
             methods: HashMap::new(),
@@ -356,7 +378,86 @@ impl Checker {
             loop_stack: RefCell::new(Vec::new()),
             in_defer: Cell::new(false),
             parallel_depth: Cell::new(0),
+            tx_depth: Cell::new(0),
+            current_mod: RefCell::new(String::new()),
+            spawn_ret_stack: RefCell::new(Vec::new()),
         }
+    }
+
+    fn is_mod_accessible(
+        &self,
+        sym_name: &str,
+        vis: Vis,
+        sym_origin: &str,
+        caller_origin: &str,
+    ) -> bool {
+        if vis == Vis::Public || sym_origin == "<builtin>" || sym_origin == "<extern>" {
+            return true;
+        }
+        if sym_origin != caller_origin {
+            return false;
+        }
+        let sym_mod = mod_prefix_of(sym_name);
+        if sym_mod.is_empty() {
+            return true;
+        }
+        let cur = self.current_mod.borrow();
+        *cur == sym_mod || cur.starts_with(&format!("{}::", sym_mod))
+    }
+
+    fn find_mod_candidate<F>(&self, name: &str, exists: F) -> Option<String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if exists(name) {
+            return None;
+        }
+        let cur = self.current_mod.borrow().clone();
+        if cur.is_empty() {
+            return None;
+        }
+        let mut prefix: &str = &cur;
+        loop {
+            let cand = format!("{}::{}", prefix, name);
+            if exists(&cand) {
+                return Some(cand);
+            }
+            match prefix.rfind("::") {
+                Some(idx) => prefix = &prefix[..idx],
+                None => return None,
+            }
+        }
+    }
+
+    fn lookup_var_mut_name(
+        &self,
+        name: &mut String,
+        env: &HashMap<String, VarInfo>,
+        origin: &str,
+    ) -> Result<VarInfo, String> {
+        if let Some(v) = env.get(name.as_str()) {
+            return Ok(v.clone());
+        }
+        if let Some(cand) = self.find_mod_candidate(name, |c| self.statics.contains_key(c)) {
+            *name = cand;
+        }
+        if let Some(st) = self.statics.get(name.as_str()) {
+            if !self.is_mod_accessible(name, st.vis, &st.origin, origin) {
+                return Err(format!("E0301: static `{}` is private", name));
+            }
+            return Ok(st.var.clone());
+        }
+        Err(format!("E0100: undefined variable `{}`", name))
+    }
+
+    fn lookup_var_ro(
+        &self,
+        name: &str,
+        env: &HashMap<String, VarInfo>,
+        origin: &str,
+    ) -> Result<VarInfo, String> {
+        let mut owned = name.to_string();
+        self.lookup_var_mut_name(&mut owned, env, origin)
     }
 
     pub fn last_error_span(&self) -> Option<Span> {
@@ -397,6 +498,7 @@ impl Checker {
     pub fn check_program(&mut self, p: &mut Program) -> Result<(), String> {
         self.error_span.set(None);
         self.python_imports.clear();
+        self.statics.clear();
         self.enums.clear();
         self.traits.clear();
         self.methods.clear();
@@ -407,6 +509,9 @@ impl Checker {
         self.instantiated_fns.borrow_mut().clear();
         self.instantiated_fn_names.borrow_mut().clear();
         self.instantiated_fn_infos.borrow_mut().clear();
+        self.tx_depth.set(0);
+        *self.current_mod.borrow_mut() = String::new();
+        self.spawn_ret_stack.borrow_mut().clear();
 
         for module in &p.python_imports {
             if module != "math" {
@@ -615,6 +720,49 @@ impl Checker {
             concrete_fns.push(f);
         }
 
+        // 4b. Register & type-check top-level statics.
+        for st in &mut p.statics {
+            if self.statics.contains_key(&st.name) {
+                return Err(format!("E0104: duplicate static `{}`", st.name));
+            }
+            *self.current_mod.borrow_mut() = mod_prefix_of(&st.name).to_string();
+            if let Some(ref mut ann) = st.ty {
+                self.resolve_ty_in_place(ann, &st.origin)?;
+            }
+            let empty_env = HashMap::new();
+            let it = self.check_expr_expected(
+                &mut st.init,
+                &empty_env,
+                &st.origin,
+                st.ty.as_ref(),
+                &Ty::Void,
+            )?;
+            let final_ty = st.ty.clone().unwrap_or(it.clone());
+            if final_ty == Ty::Void {
+                return Err(format!("E0308: static `{}` cannot have type void", st.name));
+            }
+            if !ty_assignable(&final_ty, &it) {
+                self.mark_error_span(expr_span(&st.init));
+                return Err(format!(
+                    "E0308: static `{}` is declared as {:?}, but its initializer has type {:?}",
+                    st.name, final_ty, it
+                ));
+            }
+            st.ty = Some(final_ty.clone());
+            self.statics.insert(
+                st.name.clone(),
+                StaticInfo {
+                    var: VarInfo {
+                        ty: final_ty,
+                        mutable: st.mut_,
+                    },
+                    vis: st.vis,
+                    origin: st.origin.clone(),
+                },
+            );
+            *self.current_mod.borrow_mut() = String::new();
+        }
+
         // 5. Type-check concrete functions & monomorphize generics on demand.
         let mut idx = 0usize;
         while idx < concrete_fns.len() {
@@ -628,6 +776,20 @@ impl Checker {
             idx += 1;
         }
 
+        // 6. Type-check `test` blocks (always checked even in normal builds).
+        for t in &mut p.tests {
+            *self.current_mod.borrow_mut() = mod_prefix_of(&t.name).to_string();
+            let mut env = HashMap::new();
+            let res = self.check_block(&mut t.body, &mut env, &Ty::Void, &t.origin, false);
+            *self.current_mod.borrow_mut() = String::new();
+            res?;
+            let new_insts: Vec<FnDef> = self.instantiated_fns.borrow_mut().drain(..).collect();
+            for mut nf in new_insts {
+                self.check_fn_body(&mut nf)?;
+                concrete_fns.push(nf);
+            }
+        }
+
         p.fns = concrete_fns;
         p.structs.retain(|s| s.type_params.is_empty());
         for st in self.instantiated_structs.borrow().values() {
@@ -637,6 +799,14 @@ impl Checker {
     }
 
     fn check_fn_body(&self, f: &mut FnDef) -> Result<(), String> {
+        let prev_mod = self.current_mod.borrow().clone();
+        *self.current_mod.borrow_mut() = mod_prefix_of(&f.name).to_string();
+        let res = self.check_fn_body_inner(f);
+        *self.current_mod.borrow_mut() = prev_mod;
+        res
+    }
+
+    fn check_fn_body_inner(&self, f: &mut FnDef) -> Result<(), String> {
         if f.cached {
             if f.name == "main" {
                 return Err("E0308: `cache` cannot be applied to `main`".into());
@@ -745,6 +915,9 @@ impl Checker {
                 self.resolve_ty_with_aliases(inner, alias_map, enum_names, visiting)?,
             ))),
             Ty::MutRef(inner) => Ok(Ty::MutRef(Box::new(
+                self.resolve_ty_with_aliases(inner, alias_map, enum_names, visiting)?,
+            ))),
+            Ty::Task(inner) => Ok(Ty::Task(Box::new(
                 self.resolve_ty_with_aliases(inner, alias_map, enum_names, visiting)?,
             ))),
             Ty::Tuple(elems) => {
@@ -891,6 +1064,33 @@ impl Checker {
             Stmt::TensorDecl { values, .. } => {
                 self.resolve_expr_types(values, alias_map, enum_names, tp_names)?;
             }
+            Stmt::Lock { body, .. } | Stmt::Once(body) => {
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Timeout {
+                ms,
+                body,
+                else_body,
+            } => {
+                self.resolve_expr_types(ms, alias_map, enum_names, tp_names)?;
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+                for st in else_body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Transaction { body, else_body } => {
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+                for st in else_body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Rollback => {}
             _ => {}
         }
         Ok(())
@@ -1018,6 +1218,17 @@ impl Checker {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
                 }
             }
+            Expr::Spawn { body, expr } => {
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+                if let Some(ex) = expr {
+                    self.resolve_expr_types(ex, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Expr::Join(inner) => {
+                self.resolve_expr_types(inner, alias_map, enum_names, tp_names)?;
+            }
             _ => {}
         }
         Ok(())
@@ -1036,7 +1247,11 @@ impl Checker {
                     Self::mark_type_params(a, tp_names);
                 }
             }
-            Ty::List(inner) | Ty::Option(inner) | Ty::Ref(inner) | Ty::MutRef(inner) => {
+            Ty::List(inner)
+            | Ty::Option(inner)
+            | Ty::Ref(inner)
+            | Ty::MutRef(inner)
+            | Ty::Task(inner) => {
                 Self::mark_type_params(inner, tp_names);
             }
             Ty::Result(ok, err) => {
@@ -1117,6 +1332,19 @@ impl Checker {
             Self::mark_type_params(&mut f.ret, &tp);
             for st in &mut f.body {
                 self.resolve_stmt_types(st, alias_map, enum_names, &tp)?;
+            }
+        }
+        let empty_tp = HashSet::new();
+        for st in &mut p.statics {
+            if let Some(ref mut ty) = st.ty {
+                let mut visiting = HashSet::new();
+                *ty = self.resolve_ty_with_aliases(ty, alias_map, enum_names, &mut visiting)?;
+            }
+            self.resolve_expr_types(&mut st.init, alias_map, enum_names, &empty_tp)?;
+        }
+        for t in &mut p.tests {
+            for st in &mut t.body {
+                self.resolve_stmt_types(st, alias_map, enum_names, &empty_tp)?;
             }
         }
         Ok(())
@@ -1296,6 +1524,33 @@ impl Checker {
             Stmt::TensorDecl { values, .. } => {
                 self.subst_expr(values, map);
             }
+            Stmt::Lock { body, .. } | Stmt::Once(body) => {
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::Timeout {
+                ms,
+                body,
+                else_body,
+            } => {
+                self.subst_expr(ms, map);
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+                for st in else_body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::Transaction { body, else_body } => {
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+                for st in else_body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::Rollback => {}
             _ => {}
         }
     }
@@ -1406,6 +1661,15 @@ impl Checker {
                     self.subst_stmt(st, map);
                 }
             }
+            Expr::Spawn { body, expr } => {
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+                if let Some(ex) = expr {
+                    self.subst_expr(ex, map);
+                }
+            }
+            Expr::Join(inner) => self.subst_expr(inner, map),
             _ => {}
         }
     }
@@ -1516,6 +1780,7 @@ impl Checker {
             Ty::Option(inner) | Ty::List(inner) | Ty::Ref(inner) | Ty::MutRef(inner) => {
                 self.validate_type(inner, origin, false)
             }
+            Ty::Task(inner) => self.validate_type(inner, origin, true),
             Ty::Result(ok, err) => {
                 self.validate_type(ok, origin, false)?;
                 self.validate_type(err, origin, false)
@@ -1565,6 +1830,19 @@ impl Checker {
     }
 
     fn resolve_ty_in_place(&self, ty: &mut Ty, origin: &str) -> Result<(), String> {
+        if let Ty::Struct(name) = ty {
+            if let Some(cand) = self.find_mod_candidate(name, |c| {
+                self.structs.contains_key(c) || self.generic_structs.contains_key(c)
+            }) {
+                *name = cand;
+            }
+        }
+        if let Ty::Task(inner) = ty {
+            if **inner != Ty::Void {
+                self.resolve_ty_in_place(inner, origin)?;
+            }
+            return Ok(());
+        }
         if let Ty::GenericStruct(name, args) = ty.clone() {
             let mut resolved_args = Vec::with_capacity(args.len());
             for mut a in args {
@@ -1752,10 +2030,7 @@ impl Checker {
                 Ok(false)
             }
             Stmt::Assign(n, e) => {
-                let v = env
-                    .get(n)
-                    .cloned()
-                    .ok_or_else(|| format!("E0100: undefined variable `{}`", n))?;
+                let v = self.lookup_var_mut_name(n, env, origin)?;
                 if !v.mutable {
                     return Err(format!(
                         "E0500: cannot modify immutable variable `{}`，use `let mut` instead",
@@ -1810,11 +2085,11 @@ impl Checker {
                     }
                 };
 
-                let var = match env.get(root) {
-                    Some(var) => var.clone(),
-                    None => {
+                let var = match self.lookup_var_ro(root, env, origin) {
+                    Ok(var) => var,
+                    Err(err) => {
                         self.mark_error_span(expr_span(target));
-                        return Err(format!("E0100: undefined variable `{}`", root));
+                        return Err(err);
                     }
                 };
 
@@ -1866,10 +2141,7 @@ impl Checker {
                 let root = field_root_var(base).ok_or_else(|| {
                     "E0500: array assignment target must be rooted in a local variable".to_string()
                 })?;
-                let var = env
-                    .get(root)
-                    .cloned()
-                    .ok_or_else(|| format!("E0100: undefined variable `{}`", root))?;
+                let var = self.lookup_var_ro(root, env, origin)?;
                 if !var.mutable {
                     return Err(format!(
                         "E0500: cannot modify array `{}` because it is immutable; declare it with `let mut`",
@@ -2293,18 +2565,37 @@ impl Checker {
                     }
                     return Err("E0403: `return` is not allowed inside `parallel for`".into());
                 }
+                let inferring_spawn = matches!(ret, Ty::TypeParam(n) if n == "__spawn_infer__");
                 match e {
                     Some(expr) => {
-                        let t = self.check_expr_expected(expr, env, origin, Some(ret), ret)?;
-                        if !ty_assignable(ret, &t) {
-                            self.mark_error_span(expr_span(expr));
-                            return Err(format!(
-                                "E0309: return type is {:?}, but {:?} was expected",
-                                t, ret
-                            ));
+                        if inferring_spawn {
+                            let prev = self.spawn_ret_stack.borrow().last().cloned().flatten();
+                            let t =
+                                self.check_expr_expected(expr, env, origin, prev.as_ref(), ret)?;
+                            if let Some(ref p) = prev {
+                                if !ty_assignable(p, &t) {
+                                    self.mark_error_span(expr_span(expr));
+                                    return Err(format!(
+                                        "E0309: `spawn` return type is {:?}, but {:?} was expected",
+                                        t, p
+                                    ));
+                                }
+                            } else if let Some(slot) = self.spawn_ret_stack.borrow_mut().last_mut()
+                            {
+                                *slot = Some(t);
+                            }
+                        } else {
+                            let t = self.check_expr_expected(expr, env, origin, Some(ret), ret)?;
+                            if !ty_assignable(ret, &t) {
+                                self.mark_error_span(expr_span(expr));
+                                return Err(format!(
+                                    "E0309: return type is {:?}, but {:?} was expected",
+                                    t, ret
+                                ));
+                            }
                         }
                     }
-                    None if *ret != Ty::Void => {
+                    None if !inferring_spawn && *ret != Ty::Void => {
                         return Err("E0309: missing return value".into());
                     }
                     None => {}
@@ -2463,6 +2754,50 @@ impl Checker {
                 result?;
                 Ok(false)
             }
+            Stmt::Lock { body, .. } => {
+                let mut child = env.clone();
+                self.check_block(body, &mut child, ret, origin, parallel)
+            }
+            Stmt::Once(body) => {
+                let mut child = env.clone();
+                self.check_block(body, &mut child, ret, origin, parallel)?;
+                Ok(false)
+            }
+            Stmt::Timeout {
+                ms,
+                body,
+                else_body,
+            } => {
+                if self.check_expr_expected(ms, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
+                    self.mark_error_span(expr_span(ms));
+                    return Err("E0308: `timeout` duration must have type i64".into());
+                }
+                let mut child_body = env.clone();
+                let body_ret = self.check_block(body, &mut child_body, ret, origin, parallel)?;
+                let mut child_else = env.clone();
+                let else_ret =
+                    self.check_block(else_body, &mut child_else, ret, origin, parallel)?;
+                Ok(body_ret && else_ret && !else_body.is_empty())
+            }
+            Stmt::Transaction { body, else_body } => {
+                let mut child_body = env.clone();
+                self.tx_depth.set(self.tx_depth.get() + 1);
+                let body_res = self.check_block(body, &mut child_body, ret, origin, parallel);
+                self.tx_depth.set(self.tx_depth.get() - 1);
+                let body_ret = body_res?;
+                let mut child_else = env.clone();
+                let else_ret =
+                    self.check_block(else_body, &mut child_else, ret, origin, parallel)?;
+                Ok(body_ret && else_ret && !else_body.is_empty())
+            }
+            Stmt::Rollback => {
+                if self.tx_depth.get() == 0 {
+                    return Err(
+                        "E0405: `rollback` is only valid inside a `transaction` block".into(),
+                    );
+                }
+                Ok(false)
+            }
         }
     }
 
@@ -2543,9 +2878,7 @@ impl Checker {
                 let root = field_root_var(inner).ok_or_else(|| {
                     "E0308: `&mut` requires a mutable variable or place expression".to_string()
                 })?;
-                let var = env
-                    .get(root)
-                    .ok_or_else(|| format!("E0100: undefined variable `{}`", root))?;
+                let var = self.lookup_var_ro(root, env, origin)?;
                 if !var.mutable && !matches!(var.ty, Ty::MutRef(_)) {
                     return Err(format!(
                         "E0500: cannot take mutable reference `&mut` to immutable variable `{}`",
@@ -3192,6 +3525,11 @@ impl Checker {
                 Ok(Ty::Struct(mangled))
             }
             Expr::StructInit(name, values) => {
+                if let Some(cand) = self.find_mod_candidate(name, |c| {
+                    self.structs.contains_key(c) || self.generic_structs.contains_key(c)
+                }) {
+                    *name = cand;
+                }
                 if let Some(gdef) = self.generic_structs.get(name).cloned() {
                     let mut inf_map = HashMap::new();
                     for (field, expr) in values.iter_mut() {
@@ -3232,7 +3570,7 @@ impl Checker {
                     .get(name)
                     .cloned()
                     .ok_or_else(|| format!("E0308: unknown struct `{}`", name))?;
-                if info.vis == Vis::Private && info.origin != origin {
+                if !self.is_mod_accessible(name, info.vis, &info.origin, origin) {
                     return Err(format!("E0301: struct `{}` is private", name));
                 }
                 let mut seen = HashMap::new();
@@ -3359,10 +3697,63 @@ impl Checker {
                     ))
                 }
             }
-            Expr::Var(n) => env
-                .get(n)
-                .map(|v| v.ty.clone())
-                .ok_or_else(|| format!("E0100: undefined variable `{}`", n)),
+            Expr::Spawn { body, expr } => {
+                if let Some(ex) = expr {
+                    let exp_inner = match expected {
+                        Some(Ty::Task(t)) => Some(t.as_ref()),
+                        _ => None,
+                    };
+                    let inner_ty =
+                        self.check_expr_expected(ex, env, origin, exp_inner, &Ty::Void)?;
+                    return Ok(Ty::Task(Box::new(inner_ty)));
+                }
+                let prev_loop = self.loop_depth.get();
+                let prev_tx = self.tx_depth.get();
+                let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
+                self.loop_depth.set(0);
+                self.tx_depth.set(0);
+
+                let expected_ret = match expected {
+                    Some(Ty::Task(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                let ret_target = expected_ret
+                    .clone()
+                    .unwrap_or_else(|| Ty::TypeParam("__spawn_infer__".into()));
+                self.spawn_ret_stack.borrow_mut().push(expected_ret.clone());
+
+                let mut child_env = env.clone();
+                let res = self.check_block(body, &mut child_env, &ret_target, origin, false);
+
+                let inferred = self.spawn_ret_stack.borrow_mut().pop().flatten();
+                *self.loop_stack.borrow_mut() = prev_stack;
+                self.loop_depth.set(prev_loop);
+                self.tx_depth.set(prev_tx);
+
+                let returns = res?;
+                let actual_ret = expected_ret.or(inferred).unwrap_or(Ty::Void);
+                if actual_ret != Ty::Void && !returns {
+                    return Err(
+                        "E0400: `spawn` block does not return a value on every reachable path"
+                            .into(),
+                    );
+                }
+                Ok(Ty::Task(Box::new(actual_ret)))
+            }
+            Expr::Join(inner) => {
+                let t = self.check_expr_expected(inner, env, origin, None, fn_ret)?;
+                match t {
+                    Ty::Task(res) => Ok(*res),
+                    other => {
+                        self.mark_error_span(expr_span(inner));
+                        Err(format!(
+                            "E0308: `join` requires a `Task<T>` value, found {:?}",
+                            other
+                        ))
+                    }
+                }
+            }
+            Expr::Var(n) => self.lookup_var_mut_name(n, env, origin).map(|v| v.ty),
             Expr::Bin(l, op, r) => {
                 let a = self.check_expr(l, env, origin)?;
                 let b = self.check_expr(r, env, origin)?;
@@ -4442,6 +4833,13 @@ impl Checker {
                     }
                     return Ok(Ty::Void);
                 }
+                if let Some(cand) = self.find_mod_candidate(n, |c| {
+                    self.fns.contains_key(c)
+                        || self.generic_fns.contains_key(c)
+                        || self.instantiated_fn_infos.borrow().contains_key(c)
+                }) {
+                    *n = cand;
+                }
                 if let Some(gdef) = self.generic_fns.get(n).cloned() {
                     let mut inf_map = HashMap::new();
                     for (idx, arg) in args.iter_mut().enumerate() {
@@ -4475,14 +4873,10 @@ impl Checker {
                     .cloned()
                     .or_else(|| self.instantiated_fn_infos.borrow().get(n).cloned())
                     .ok_or_else(|| format!("E0101: undefined function `{}`", n))?;
-                if info.vis == Vis::Private
-                    && info.origin != origin
-                    && info.origin != "<builtin>"
-                    && info.origin != "<extern>"
-                {
+                if !self.is_mod_accessible(n, info.vis, &info.origin, origin) {
                     return Err(format!(
-                        "E0301: `{}` is private to `{}` and cannot be called from `{}`",
-                        n, info.origin, origin
+                        "E0301: `{}` is private and cannot be called here",
+                        n
                     ));
                 }
 

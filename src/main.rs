@@ -11,6 +11,7 @@ fn main() {
         println!("\nUsage:");
         println!("  veloxc <file.vx> [-o <output>]");
         println!("  veloxc <file.vx> --check [--error-format=json]");
+        println!("  veloxc test <file.vx> | veloxc <file.vx> --test");
         println!("  veloxc <file.vx> --py [-o <output-dir>]");
         println!("  veloxc pkg <init|add|list> ...");
         println!("  veloxc fmt <file.vx> [--check]");
@@ -27,6 +28,22 @@ fn main() {
     if args.len() >= 3 && args[1] == "--explain" {
         explain(&args[2]);
         return;
+    }
+
+    if args.len() >= 2 && args[1] == "test" {
+        if args.len() < 3 {
+            eprintln!("usage: veloxc test <file.vx>");
+            process::exit(1);
+        }
+        let path = &args[2];
+        match driver::run_tests(path) {
+            Ok(true) => return,
+            Ok(false) => process::exit(1),
+            Err(e) => {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
+        }
     }
 
     if args.len() >= 2 && args[1] == "fmt" {
@@ -151,6 +168,18 @@ fn main() {
         eprintln!("  veloxc --explain <CODE>");
         process::exit(1);
     };
+
+    // --test mode
+    if args.iter().any(|a| a == "--test") {
+        match driver::run_tests(src_path) {
+            Ok(true) => return,
+            Ok(false) => process::exit(1),
+            Err(e) => {
+                report_cli_err(&e, json_errors);
+                process::exit(1);
+            }
+        }
+    }
 
     // --py mode
     if args.iter().any(|a| a == "--py") {

@@ -327,6 +327,16 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>enum</code></td><td>声明有限取值集合的枚举类型。</td><td><code>enum Direction { North, South }</code></td></tr>
               <tr><td><code>async</code></td><td data-i18n="kwAsync">声明立即执行并立即完成的函数；当前不会创建后台任务或并发 Future。</td><td><code>async fn ready() -&gt; i64 { return 42; }</code></td></tr>
               <tr><td><code>await</code></td><td data-i18n="kwAwait">取出立即完成调用的结果；当前语义是同步求值，不会挂起或切换任务。</td><td><code>let value = await ready();</code></td></tr>
+              <tr><td><code>spawn</code></td><td data-i18n="kwSpawn">在后台线程运行表达式或代码块，并返回可交给 <code>join</code> 的 <code>Task&lt;T&gt;</code> 句柄。</td><td><code>let task = spawn { return 42; };</code></td></tr>
+              <tr><td><code>join</code></td><td data-i18n="kwJoin">等待一个 <code>Task&lt;T&gt;</code> 完成；有返回值时取回结果，无返回值任务只等待完成。</td><td><code>let answer = join task;</code></td></tr>
+              <tr><td><code>lock</code></td><td data-i18n="kwLock">互斥执行代码块；不带名称时使用全局锁，带字符串名称时使用该名称对应的锁。</td><td><code>lock "counter" { TOTAL = TOTAL + 1; }</code></td></tr>
+              <tr><td><code>timeout</code></td><td data-i18n="kwTimeout">按整数毫秒限制代码块执行时间；超时后尝试取消工作线程并执行可选的 <code>else</code> 块。</td><td><code>timeout 50 { work(); } else { fallback(); }</code></td></tr>
+              <tr><td><code>once</code></td><td data-i18n="kwOnce">线程安全地只执行代码块一次，适用于一次性初始化。</td><td><code>once { init_config(); }</code></td></tr>
+              <tr><td><code>transaction</code></td><td data-i18n="kwTransaction">对事务块中被赋值的外层变量保存快照；正常结束时保留修改。</td><td><code>transaction { balance = balance - 10; }</code></td></tr>
+              <tr><td><code>rollback</code></td><td data-i18n="kwRollback">只能在事务内使用；恢复当前事务快照并跳过该事务余下代码，随后执行可选的 <code>else</code> 块。</td><td><code>if balance &lt; 0 { rollback; }</code></td></tr>
+              <tr><td><code>test</code></td><td data-i18n="kwTest">声明具名测试块；测试运行器会逐个在独立子进程中运行并汇总结果。</td><td><code>test "addition" { assert(2 + 2 == 4); }</code></td></tr>
+              <tr><td><code>static</code></td><td data-i18n="kwStatic">在文件或模块顶层声明静态变量；默认不可变，使用 <code>static mut</code> 声明可变静态变量。</td><td><code>static mut COUNT: i64 = 0;</code></td></tr>
+              <tr><td><code>mod</code></td><td data-i18n="kwMod">创建命名空间模块；模块项默认私有，可用 <code>pub</code> 暴露给外部访问。</td><td><code>mod math { pub fn double(n: i64) -&gt; i64 { return n * 2; } }</code></td></tr>
               <tr><td><code>loop</code></td><td>开始无条件循环；通常配合 <code>break</code> 或 <code>return</code>退出。</td><td><code>loop { break; }</code></td></tr>
               <tr><td><code>let</code></td><td>声明不可变变量绑定。</td><td><code>let count: i64 = 10;</code></td></tr>
               <tr><td><code>mut</code></td><td>修饰 <code>let</code> 声明，允许变量重新赋值。</td><td><code>let mut count: i64 = 10; count = 11;</code></td></tr>
@@ -376,6 +386,128 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>write</code></td><td>向输出目标写入内容。</td><td><code>write("hello");</code></td></tr>
             </tbody>
           </table>
+          <h3 data-i18n="newKeywordsTitle">并发、超时、事务、测试与模块：完整示例</h3>
+          <p data-i18n="newKeywordsIntro">以下示例对应当前实现与回归测试。每段 Velox 代码可保存为独立的 .vx 文件；测试示例使用后面的测试命令运行。</p>
+
+          <h3 data-i18n="concurrencyTitle">并发与加锁：spawn、join、lock</h3>
+          <p data-i18n="concurrencyText"><code>spawn</code> 立即返回任务句柄，<code>join</code> 等待任务并取得返回值。多个线程访问共享状态时，用相同名称的 <code>lock</code> 串行化临界区；不带名称的锁则使用同一个全局互斥锁。</p>
+          <div class="code-card"><div class="code-head"><span>CONCURRENCY.VX</span></div><pre><code>static mut TOTAL: i64 = 0;
+
+fn main() {
+    let first = spawn { return 30; };
+    let second = spawn { return 12; };
+    let worker1 = spawn {
+        for i in 0..1000 {
+            lock "sum" {
+                TOTAL = TOTAL + 1;
+            }
+        }
+    };
+    let worker2 = spawn {
+        for i in 0..1000 {
+            lock "sum" {
+                TOTAL = TOTAL + 1;
+            }
+        }
+    };
+
+    let first_result = join first;
+    let second_result = join second;
+    join worker1;
+    join worker2;
+    println(first_result + second_result);
+    println(TOTAL);
+}</code></pre></div>
+
+          <h3 data-i18n="timeoutOnceTitle">超时与一次性初始化：timeout、once</h3>
+          <p data-i18n="timeoutOnceText"><code>once</code> 会在线程间同步，并在程序运行期间只执行其代码块一次。<code>timeout</code> 的时长是整数毫秒，超时时进入 <code>else</code>；取消通过运行时线程取消机制完成。</p>
+          <div class="code-card"><div class="code-head"><span>TIMEOUT_ONCE.VX</span></div><pre><code>static mut INIT_COUNT: i64 = 0;
+
+fn initialize() {
+    once {
+        INIT_COUNT = INIT_COUNT + 1;
+    }
+}
+
+fn main() {
+    initialize();
+    initialize();
+    println(INIT_COUNT);
+
+    timeout 50 {
+        let mut spin: i64 = 0;
+        while true {
+            spin = spin + 1;
+        }
+    } else {
+        println("timed out");
+    }
+}</code></pre></div>
+
+          <h3 data-i18n="transactionTitle">状态事务与回滚：transaction、rollback</h3>
+          <p data-i18n="transactionText">事务会为块内被赋值的外层变量保存快照，包含结构体字段和静态变量。正常结束时提交；执行 <code>rollback;</code> 会恢复当前（最内层）事务的快照、跳过该事务剩余代码并进入可选的 <code>else</code>。嵌套事务分别管理各自的快照。</p>
+          <div class="code-card"><div class="code-head"><span>TRANSFER.VX</span></div><pre><code>struct Wallet {
+    money: i64,
+}
+
+fn main() {
+    let mut sender = Wallet { money: 100 };
+    let mut receiver = Wallet { money: 50 };
+
+    transaction {
+        sender.money = sender.money - 200;
+        receiver.money = receiver.money + 200;
+        if sender.money &lt; 0 {
+            rollback;
+        }
+    } else {
+        println("transfer cancelled");
+    }
+
+    println(sender.money);
+    println(receiver.money);
+}</code></pre></div>
+
+          <h3 data-i18n="testKeywordTitle">内置测试：test</h3>
+          <p data-i18n="testKeywordText">测试块可放在顶层或模块中。使用 <code>assert</code> 检查条件；测试运行器为每个测试启动独立子进程，因此一个失败不会阻止后续测试运行。</p>
+          <div class="code-card"><div class="code-head"><span>TESTS.VX</span></div><pre><code>fn add(a: i64, b: i64) -&gt; i64 {
+    return a + b;
+}
+
+test "addition" {
+    assert(add(2, 3) == 5);
+}
+
+test "negative numbers" {
+    assert(add(-1, 1) == 0);
+}</code></pre></div>
+          <div class="code-card"><div class="code-head"><span>RUN TESTS</span></div><pre><code>veloxc test tests.vx
+# or
+veloxc tests.vx --test</code></pre></div>
+
+          <h3 data-i18n="staticModTitle">静态变量与命名空间：static、mod</h3>
+          <p data-i18n="staticModText"><code>static</code> 和 <code>static mut</code> 在顶层声明静态状态；在模块中也可声明静态项。模块支持嵌套和路径访问（<code>::</code>），模块成员及静态项默认私有，只有公开项能从模块外访问。</p>
+          <div class="code-card"><div class="code-head"><span>MODULES.VX</span></div><pre><code>static TAX_RATE: i64 = 10;
+static mut VISIT_COUNT: i64 = 0;
+
+mod math {
+    static SECRET: i64 = 5;
+
+    fn internal_add(x: i64) -&gt; i64 {
+        return x + SECRET;
+    }
+
+    pub fn calc(x: i64) -&gt; i64 {
+        return internal_add(x) * 2;
+    }
+}
+
+fn main() {
+    VISIT_COUNT = VISIT_COUNT + 1;
+    println(TAX_RATE);
+    println(VISIT_COUNT);
+    println(math::calc(10));
+}</code></pre></div>
           <div class="callout"><strong data-i18n="keywordTipTitle">函数返回值提示</strong><p data-i18n="keywordTipText">函数是否有返回值由是否出现 <code>-&gt; 返回类型</code> 决定。不要再写 <code>-&gt; void</code>；无返回值函数应写成 <code>fn main() { ... }</code>。</p></div>
         </section>
 

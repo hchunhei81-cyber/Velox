@@ -596,11 +596,61 @@ fn completion(source: &str, offset: usize) -> Value {
     }
 
     for keyword in [
-        "fn", "struct", "let", "mut", "return", "if", "else", "while", "for", "in", "true",
-        "false", "parallel", "pulse", "shard", "fuse", "seal", "trace", "where", "as", "async",
-        "await", "pub", "export", "import", "using", "bench", "retry", "batch", "cache", "tensor",
-        "unless", "until", "repeat", "guard", "defer", "loop", "match", "switch", "enum", "trait",
-        "impl", "type", "break", "continue",
+        "fn",
+        "struct",
+        "let",
+        "mut",
+        "return",
+        "if",
+        "else",
+        "while",
+        "for",
+        "in",
+        "true",
+        "false",
+        "parallel",
+        "pulse",
+        "shard",
+        "fuse",
+        "seal",
+        "trace",
+        "where",
+        "as",
+        "async",
+        "await",
+        "pub",
+        "export",
+        "import",
+        "using",
+        "bench",
+        "retry",
+        "batch",
+        "cache",
+        "tensor",
+        "unless",
+        "until",
+        "repeat",
+        "guard",
+        "defer",
+        "loop",
+        "match",
+        "switch",
+        "enum",
+        "trait",
+        "impl",
+        "type",
+        "break",
+        "continue",
+        "spawn",
+        "join",
+        "lock",
+        "timeout",
+        "once",
+        "transaction",
+        "rollback",
+        "test",
+        "static",
+        "mod",
     ] {
         if !items.iter().any(|item| item["label"] == keyword) {
             items.push(json!({
@@ -679,7 +729,17 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Public
             | Tok::Export
             | Tok::Break
-            | Tok::Continue => Some(9),
+            | Tok::Continue
+            | Tok::Spawn
+            | Tok::Join
+            | Tok::Lock
+            | Tok::Timeout
+            | Tok::Once
+            | Tok::Transaction
+            | Tok::Rollback
+            | Tok::Test
+            | Tok::Static
+            | Tok::Mod => Some(9),
 
             Tok::True | Tok::False => Some(10),
             Tok::Int(_) | Tok::Float(_) => Some(6),

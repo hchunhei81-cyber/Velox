@@ -51,7 +51,8 @@ fn argtype(t: &Ty) -> &'static str {
         | Ty::TypeParam(_)
         | Ty::Any
         | Ty::HashMap
-        | Ty::HashSet => "None",
+        | Ty::HashSet
+        | Ty::Task(_) => "None",
     }
 }
 fn restype(t: &Ty) -> &'static str {

@@ -26,6 +26,7 @@ pub enum Ty {
     TypeParam(String),
     HashMap,
     HashSet,
+    Task(Box<Ty>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,6 +134,11 @@ pub enum Expr {
         variant: String,
         args: Vec<Expr>,
     },
+    Spawn {
+        body: Vec<Stmt>,
+        expr: Option<Box<Expr>>,
+    },
+    Join(Box<Expr>),
     Located(Box<Expr>, crate::lexer::Span),
 }
 
@@ -237,6 +243,21 @@ pub enum Stmt {
         lang: String,
         code: String,
     },
+    Lock {
+        name: Option<String>,
+        body: Vec<Stmt>,
+    },
+    Once(Vec<Stmt>),
+    Timeout {
+        ms: Expr,
+        body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
+    Transaction {
+        body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
+    Rollback,
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
     Expr(Expr),
@@ -330,6 +351,23 @@ pub struct EnumDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct StaticDef {
+    pub name: String,
+    pub vis: Vis,
+    pub origin: String,
+    pub mut_: bool,
+    pub ty: Option<Ty>,
+    pub init: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub struct TestDef {
+    pub name: String,
+    pub origin: String,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub fns: Vec<FnDef>,
     pub structs: Vec<StructDef>,
@@ -337,5 +375,7 @@ pub struct Program {
     pub traits: Vec<TraitDef>,
     pub impls: Vec<ImplDef>,
     pub enums: Vec<EnumDef>,
+    pub statics: Vec<StaticDef>,
+    pub tests: Vec<TestDef>,
     pub python_imports: Vec<String>,
 }
