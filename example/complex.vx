@@ -1,0 +1,548 @@
+using "fast_math.vx";
+import math;
+
+type SampleId = i64;
+type LegacyNoValue = void;
+
+enum Quality {
+    Accepted,
+    Rejected,
+    Review
+}
+
+trait Scoreable {
+    fn score(self) -> i64;
+}
+
+struct Sample {
+    index: SampleId,
+    reading: i64,
+    accepted: bool,
+    quality: Quality
+}
+
+struct AnalysisReport {
+    sample_count: i64,
+    accepted_count: i64,
+    rejected_count: i64,
+    prime_readings: i64,
+    minimum_reading: i64,
+    maximum_reading: i64,
+    energy_total: i64,
+    weighted_total: i64,
+    rolling_checksum: i64
+}
+
+struct PipelineReport {
+    item_count: i64,
+    fused_energy: i64,
+    shard_sum: i64,
+    shard_count: i64,
+    mean_value: f64,
+    trace_checksum: i64,
+    pulse_checksum: i64
+}
+
+impl Scoreable for Sample {
+    fn score(self) -> i64 {
+        return absolute(self.reading) * (self.index % 5 + 1);
+    }
+}
+
+pub fn public_square(value: i64) -> i64 {
+    return value * value;
+}
+
+export fn exported_cube(value: i64) -> i64 {
+    return value * value * value;
+}
+
+cache fn fibonacci_cached(count: i64) -> i64 {
+    if count <= 1 {
+        return count;
+    }
+    return fibonacci_cached(count - 1) + fibonacci_cached(count - 2);
+}
+
+fn classify_switch(code: i64) -> str {
+    return switch code {
+        1, 2 => "low",
+        3 => "medium",
+        _ => "high",
+    };
+}
+
+fn classify_match(value: i64) -> str {
+    return match value {
+        0 => "zero",
+        n if n > 0 && n % 2 == 0 => "positive even",
+        n if n > 0 => "positive odd",
+        _ => "negative",
+    };
+}
+
+fn quality_label(quality: Quality) -> str {
+    return match quality {
+        Quality::Accepted => "accepted",
+        Quality::Rejected => "rejected",
+        Quality::Review => "review",
+    };
+}
+
+fn absolute(value: i64) -> i64 {
+    if value < 0 {
+        return 0 - value;
+    }
+    return value;
+}
+
+fn gcd(left: i64, right: i64) -> i64 {
+    let mut a: i64 = absolute(left);
+    let mut b: i64 = absolute(right);
+
+    while b != 0 {
+        let remainder: i64 = a % b;
+        a = b;
+        b = remainder;
+    }
+
+    return a;
+}
+
+fn guarded_divide(numerator: i64, denominator: i64) -> i64 {
+    guard denominator != 0 else {
+        return 0;
+    }
+    return numerator / denominator;
+}
+
+fn python_square_root(value: f64) -> f64 {
+    return py.math.sqrt(value);
+}
+
+fn is_prime(value: i64) -> bool {
+    if value < 2 {
+        return false;
+    }
+
+    if value == 2 {
+        return true;
+    }
+
+    if value % 2 == 0 {
+        return false;
+    }
+
+    let mut divisor: i64 = 3;
+    while divisor * divisor <= value {
+        if value % divisor == 0 {
+            return false;
+        }
+        divisor = divisor + 2;
+    }
+
+    return true;
+}
+
+fn fibonacci_mod(count: i64) -> i64 {
+    let mut previous: i64 = 0;
+    let mut current: i64 = 1;
+    let mut step: i64 = 0;
+
+    while step < count {
+        let next: i64 = (previous + current) % 1000000007;
+        previous = current;
+        current = next;
+        step = step + 1;
+    }
+
+    return previous;
+}
+
+fn make_sample(index: i64) -> Sample {
+    let raw: i64 = (index * index + 19 * index + 23) % 113;
+    let noise: i64 = (index * 7 + index / 3) % 19;
+    let reading: i64 = raw - noise;
+    let accepted: bool = reading >= 20 && reading <= 90;
+    let mut quality: Quality = Quality::Rejected;
+
+    if accepted {
+        quality = Quality::Accepted;
+    } else if reading >= 0 {
+        quality = Quality::Review;
+    }
+
+    return Sample {
+        index: index,
+        reading: reading,
+        accepted: accepted,
+        quality: quality
+    };
+}
+
+fn sample_weight(sample: Sample) -> i64 {
+    return sample.score();
+}
+
+fn analyze(sample_count: i64) -> AnalysisReport {
+    let mut accepted_count: i64 = 0;
+    let mut rejected_count: i64 = 0;
+    let mut prime_readings: i64 = 0;
+    let mut minimum_reading: i64 = 0;
+    let mut maximum_reading: i64 = 0;
+    let mut energy_total: i64 = 0;
+    let mut weighted_total: i64 = 0;
+    let mut rolling_checksum: i64 = 17;
+
+    for index in 0..sample_count {
+        let sample: Sample = make_sample(index);
+        let reading: i64 = sample.reading;
+        let magnitude: i64 = absolute(reading);
+
+        if sample.accepted {
+            accepted_count = accepted_count + 1;
+        } else {
+            rejected_count = rejected_count + 1;
+        }
+
+        if index == 0 || reading < minimum_reading {
+            minimum_reading = reading;
+        }
+
+        if index == 0 || reading > maximum_reading {
+            maximum_reading = reading;
+        }
+
+        if is_prime(magnitude) {
+            prime_readings = prime_readings + 1;
+        }
+
+        energy_total = energy_total + reading * reading;
+        weighted_total = weighted_total + sample_weight(sample);
+        rolling_checksum = (rolling_checksum * 33 + magnitude + index) % 1000000007;
+    }
+
+    return AnalysisReport {
+        sample_count: sample_count,
+        accepted_count: accepted_count,
+        rejected_count: rejected_count,
+        prime_readings: prime_readings,
+        minimum_reading: minimum_reading,
+        maximum_reading: maximum_reading,
+        energy_total: energy_total,
+        weighted_total: weighted_total,
+        rolling_checksum: rolling_checksum
+    };
+}
+
+fn matrix_checksum(rows: i64, columns: i64) -> i64 {
+    let mut checksum: i64 = 29;
+
+    for row in 0..rows {
+        for column in 0..columns {
+            let cell: i64 = (row * 31 + column * 17 + row * column) % 101;
+            checksum = (checksum * 37 + cell) % 1000000007;
+        }
+    }
+
+    return checksum;
+}
+
+fn verify(report: AnalysisReport) -> bool {
+    if report.sample_count <= 0 {
+        return false;
+    }
+
+    if report.accepted_count + report.rejected_count != report.sample_count {
+        return false;
+    }
+
+    if report.minimum_reading > report.maximum_reading {
+        return false;
+    }
+
+    if report.prime_readings > report.sample_count {
+        return false;
+    }
+
+    if report.energy_total < 0 || report.weighted_total < 0 {
+        return false;
+    }
+
+    return true;
+}
+
+fn print_report(report: AnalysisReport) {
+    println("=== VELOX TELEMETRY ANALYSIS ===");
+    println("Samples:");
+    println(report.sample_count);
+    println("Accepted:");
+    println(report.accepted_count);
+    println("Rejected:");
+    println(report.rejected_count);
+    println("Prime-magnitude readings:");
+    println(report.prime_readings);
+    println("Reading range:");
+    println(report.minimum_reading);
+    println(report.maximum_reading);
+    println("Energy total:");
+    println(report.energy_total);
+    println("Weighted total:");
+    println(report.weighted_total);
+    println("Rolling checksum:");
+    println(report.rolling_checksum);
+}
+
+fn deferred_demo() -> i64 {
+    defer println("deferred cleanup executed");
+    println("leaving deferred scope");
+    return 42;
+}
+
+fn add_constrained<T>(left: T, right: T) where T: Numeric -> T {
+    return left + right;
+}
+
+async fn immediate_value() -> i64 {
+    return 40;
+}
+
+async fn analyze_immediately(sample_count: i64) -> AnalysisReport {
+    return analyze(sample_count);
+}
+
+trace fn traced_value(value: i64) -> i64 {
+    if value < 0 {
+        return 0;
+    }
+
+    let mut checksum: i64 = 17;
+    for step in 0..value {
+        checksum = (checksum * 31 + step) % 1000000007;
+    }
+    return checksum;
+}
+
+fn fused_total(values: [i64], minimum: i64) -> i64 {
+    seal minimum_square: i64 = minimum * minimum;
+    return fuse values {
+        map value * value;
+        filter value > minimum_square;
+        reduce sum;
+    };
+}
+
+fn build_pipeline_report(values: [i64]) -> PipelineReport {
+    let mut shard_sum: i64 = 0;
+    let mut shard_count: i64 = 0;
+    shard part in values size 2 {
+        shard_count = shard_count + 1;
+        let mut part_sum: i64 = 0;
+        for item in part {
+            part_sum = part_sum + item;
+        }
+        shard_sum = shard_sum + part_sum;
+    }
+
+    let mean_value: f64 = shard_sum as f64 / values.len() as f64;
+    let energy: i64 = fused_total(values, 3);
+    let trace_checksum: i64 = traced_value(shard_sum);
+    return PipelineReport {
+        item_count: values.len(),
+        fused_energy: energy,
+        shard_sum: shard_sum,
+        shard_count: shard_count,
+        mean_value: mean_value,
+        trace_checksum: trace_checksum,
+        pulse_checksum: pulse_count()
+    };
+}
+
+fn pulse_count() -> i64 {
+    let mut count: i64 = 0;
+    let mut checksum: i64 = 1;
+    pulse every 1ms {
+        count = count + 1;
+        checksum = (checksum * 17 + count) % 997;
+        if count == 5 {
+            break;
+        }
+    }
+    return checksum;
+}
+
+fn main() {
+    println("Boolean literals:");
+    println(true);
+    println(false);
+
+    let report: AnalysisReport = await analyze_immediately(120);
+    print_report(report);
+
+    println("Report valid:");
+    println(verify(report));
+
+    println("gcd(2520, 1050):");
+    println(gcd(2520, 1050));
+
+    println("Fibonacci(50) modulo 1000000007:");
+    println(fibonacci_mod(50));
+
+    println("Nested matrix checksum:");
+    println(matrix_checksum(12, 9));
+
+    println("Cached Fibonacci(12):");
+    println(fibonacci_cached(12));
+
+    println("Switch classification:");
+    println(classify_switch(2));
+    println("Match classification:");
+    println(classify_match(-7));
+    println("Enum match:");
+    println(quality_label(make_sample(1).quality));
+
+    println("Trait method score:");
+    println(sample_weight(make_sample(8)));
+
+    println("Custom keyword examples:");
+    let ready_value: i64 = await immediate_value();
+    seal sealed_total: i64 = add_constrained(ready_value, 2);
+    println(sealed_total);
+    let total_as_float: f64 = sealed_total as f64;
+    println(total_as_float);
+    println(traced_value(sealed_total));
+    let pipeline_values: [i64] = [1, 2, 3, 4, 5, 6, 7];
+    let pipeline: PipelineReport = await build_pipeline_report(pipeline_values);
+    println("Fused energy above squared threshold:");
+    println(pipeline.fused_energy);
+    println("Parallel shard sum and count:");
+    println(pipeline.shard_sum);
+    println(pipeline.shard_count);
+    println("Shard mean:");
+    println(pipeline.mean_value);
+    println("Trace checksum:");
+    println(pipeline.trace_checksum);
+    println("Pulse checksum:");
+    println(pipeline.pulse_checksum);
+
+    println("Type alias helper calls:");
+    println(public_square(9));
+    println(exported_cube(4));
+
+    println("Guarded division:");
+    println(guarded_divide(100, 4));
+    println(guarded_divide(100, 0));
+
+    let mut cursor: i64 = 0;
+    let mut skipped_total: i64 = 0;
+    while cursor < 5 {
+        cursor = cursor + 1;
+        if cursor == 2 {
+            continue;
+        }
+        if cursor == 4 {
+            break;
+        }
+        skipped_total = skipped_total + cursor;
+    }
+    println("While + continue + break:");
+    println(skipped_total);
+
+    let mut loop_steps: i64 = 0;
+    let loop_result: i64 = loop {
+        loop_steps = loop_steps + 1;
+        if loop_steps == 3 {
+            break loop_steps * 10;
+        }
+    };
+    println("Loop expression result:");
+    println(loop_result);
+
+    let mut until_steps: i64 = 0;
+    until until_steps >= 3 {
+        until_steps = until_steps + 1;
+    }
+
+    unless until_steps == 0 {
+        println("Unless condition passed");
+    }
+
+    let mut repeat_total: i64 = 0;
+    repeat 3 {
+        repeat_total = repeat_total + 2;
+    }
+    println("Repeat total:");
+    println(repeat_total);
+
+    let mut retry_attempts: i64 = 0;
+    retry 5 {
+        retry_attempts = retry_attempts + 1;
+        if retry_attempts == 2 {
+            break;
+        }
+    }
+    println("Retry attempts:");
+    println(retry_attempts);
+
+    let batch_items: [i64] = [3, 5, 7, 11, 13];
+    let mut batch_count: i64 = 0;
+    batch chunk in batch_items size 2 {
+        batch_count = batch_count + chunk.len();
+    }
+    println("Batches:");
+    println(batch_count);
+
+    tensor mut weights = tensor_zeros(3);
+    weights = tensor_add(weights, [1.0, 2.0, 3.0]);
+    println("Tensor sum:");
+    println(tensor_sum(weights));
+
+    parallel for lane in 0..4 {
+        let lane_value: i64 = lane * lane;
+        if lane_value < 0 {
+            println("unreachable parallel result");
+        }
+    }
+
+    bench "tiny-workload" {
+        let mut bench_value: i64 = 0;
+        repeat 100 {
+            bench_value = bench_value + 1;
+        }
+    }
+
+    println("Deferred function result:");
+    println(deferred_demo());
+
+    println("Imported Python math.sqrt(81):");
+    println(python_square_root(81.0));
+    print("Print builtin is also present. ");
+    write("Write builtin is also present.\n");
+
+    // Current syntax uses python{}, sh{}, and rust{}; py{}, bash{}, and rs{} are not aliases.
+    // python{} and sh{} execute; rust{} is currently emitted as an inline C comment.
+    python {
+        import time
+        started = time.perf_counter()
+        checksum = sum(range(100000))
+        elapsed = time.perf_counter() - started
+        print("Python time (seconds):", round(elapsed, 6), "checksum:", checksum)
+    }
+
+    rust {
+        fn rust_keyword_demo(value: i32) -> i32 {
+            value + 1
+        }
+    }
+
+    java {
+        int nativeMarker = 1;
+    }
+
+    sh {
+        # Velox uses /bin/sh for sh{}; invoke Bash explicitly for Bash-specific code.
+        bash -c 'printf "Bash block invoked from sh\\n"'
+    }
+
+    println("=== ANALYSIS COMPLETE ===");
+}

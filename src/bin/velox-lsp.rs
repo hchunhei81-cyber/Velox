@@ -597,9 +597,10 @@ fn completion(source: &str, offset: usize) -> Value {
 
     for keyword in [
         "fn", "struct", "let", "mut", "return", "if", "else", "while", "for", "in", "true",
-        "false", "parallel", "pub", "export", "import", "using", "bench", "retry", "batch", "cache",
-        "tensor", "python", "rust", "java", "sh", "unless", "until", "repeat", "guard", "defer",
-        "loop", "match", "switch", "enum", "trait", "impl", "type", "break", "continue",
+        "false", "parallel", "pulse", "shard", "fuse", "seal", "trace", "where", "as", "async",
+        "await", "pub", "export", "import", "using", "bench", "retry", "batch", "cache", "tensor",
+        "unless", "until", "repeat", "guard", "defer", "loop", "match", "switch", "enum", "trait",
+        "impl", "type", "break", "continue",
     ] {
         if !items.iter().any(|item| item["label"] == keyword) {
             items.push(json!({
@@ -666,6 +667,15 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::For
             | Tok::In
             | Tok::Parallel
+            | Tok::Pulse
+            | Tok::Shard
+            | Tok::Fuse
+            | Tok::Seal
+            | Tok::Trace
+            | Tok::Where
+            | Tok::As
+            | Tok::Async
+            | Tok::Await
             | Tok::Public
             | Tok::Export
             | Tok::Break
@@ -1163,7 +1173,8 @@ fn main() -> void {
 
         for keyword in [
             "fn", "struct", "let", "mut", "return", "if", "else", "while", "for", "in", "parallel",
-            "pub", "export", "import",
+            "pulse", "shard", "fuse", "seal", "trace", "where", "as", "async", "await", "pub",
+            "export", "import",
         ] {
             assert!(
                 labels.iter().any(|label| label == keyword),
@@ -1193,6 +1204,17 @@ fn main() -> void {
                 "missing semantic token type {expected}"
             );
         }
+    }
+
+    #[test]
+    fn semantic_tokens_classify_custom_keywords() {
+        let result = semantic_tokens("pulse shard fuse seal trace where as async await");
+        let data = result["data"].as_array().unwrap();
+        assert_eq!(data.len(), 9 * 5);
+        assert!(
+            data.chunks(5).all(|chunk| chunk[3].as_u64() == Some(9)),
+            "custom keywords should use the keyword token type"
+        );
     }
 
     #[test]

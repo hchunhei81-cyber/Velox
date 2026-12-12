@@ -281,5 +281,80 @@
       "}"
     ],
     "description": "Create a cached function"
+  },
+  "Pulse": {
+    "prefix": "pulse",
+    "body": [
+      "pulse every ${1:100}ms {",
+      "    $0",
+      "}"
+    ],
+    "description": "Repeat a block with a millisecond delay"
+  },
+  "Shard": {
+    "prefix": "shard",
+    "body": [
+      "shard ${1:part} in ${2:values} size ${3:256} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Process list slices in parallel"
+  },
+  "Fuse": {
+    "prefix": "fuse",
+    "body": [
+      "fuse ${1:values} {",
+      "    map ${2:value * value};",
+      "    filter ${3:value > 10};",
+      "    reduce sum;",
+      "}"
+    ],
+    "description": "Fuse a numeric map/filter/sum pipeline"
+  },
+  "Seal": {
+    "prefix": "seal",
+    "body": [
+      "seal ${1:name}: ${2:i64} = ${3:value};"
+    ],
+    "description": "Declare an immutable binding"
+  },
+  "Trace Function": {
+    "prefix": "trace",
+    "body": [
+      "trace fn ${1:name}(${2}) -> ${3:i64} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Measure every call to a function"
+  },
+  "Async Function": {
+    "prefix": "asyncfn",
+    "body": [
+      "async fn ${1:ready}() -> ${2:i64} {",
+      "    return ${3:42};",
+      "}"
+    ],
+    "description": "Declare an immediately-completing function"
+  },
+  "Await": {
+    "prefix": "await",
+    "body": [
+      "await ${1:ready()}"
+    ],
+    "description": "Evaluate an immediately-completed value"
+  },
+  "Where Constraint": {
+    "prefix": "where",
+    "body": [
+      "where ${1:T}: ${2:Numeric}"
+    ],
+    "description": "Add a generic trait bound"
+  },
+  "Numeric Cast": {
+    "prefix": "as",
+    "body": [
+      "${1:value} as ${2:f64}"
+    ],
+    "description": "Cast between i64 and f64"
   }
 }

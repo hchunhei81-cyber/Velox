@@ -190,7 +190,7 @@
       "patterns": [
         {
           "name": "keyword.control.velox",
-          "match": "\\b(fn|struct|type|trait|impl|enum|loop|defer|guard|unless|until|repeat|bench|retry|batch|cache|tensor|python|rust|java|sh|let|mut|return|break|continue|if|else|while|for|in|true|false|parallel|pub|export|using|import|match|switch)\\b"
+          "match": "\\b(fn|struct|type|trait|impl|enum|loop|defer|guard|unless|until|repeat|bench|retry|batch|cache|tensor|python|rust|java|sh|let|mut|return|break|continue|if|else|while|for|in|true|false|parallel|pulse|shard|fuse|seal|trace|where|as|async|await|pub|export|using|import|match|switch)\\b"
         },
         {
           "name": "storage.modifier.velox",

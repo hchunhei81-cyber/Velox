@@ -320,6 +320,7 @@ impl Checker {
             ("list_i64_get", vec![Ty::I64, Ty::I64], Ty::I64),
             ("list_i64_set", vec![Ty::I64, Ty::I64, Ty::I64], Ty::Void),
             ("list_i64_len", vec![Ty::I64], Ty::I64),
+            ("sleep_ms", vec![Ty::I64], Ty::Void),
         ] {
             let param_names = (0..params.len()).map(|i| format!("a{}", i)).collect();
             let has_default = vec![false; params.len()];
@@ -873,6 +874,11 @@ impl Checker {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
                 }
             }
+            Stmt::Trace(body) => {
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
             Stmt::Batch {
                 source, size, body, ..
             } => {
@@ -945,6 +951,21 @@ impl Checker {
                 self.resolve_expr_types(recv, alias_map, enum_names, tp_names)?;
                 for a in args {
                     self.resolve_expr_types(a, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Expr::Cast(value, target) => {
+                self.resolve_expr_types(value, alias_map, enum_names, tp_names)?;
+                rty(target)?;
+            }
+            Expr::Fuse { source, stages } => {
+                self.resolve_expr_types(source, alias_map, enum_names, tp_names)?;
+                for stage in stages {
+                    match stage {
+                        FuseStage::Map(expr) | FuseStage::Filter(expr) => {
+                            self.resolve_expr_types(expr, alias_map, enum_names, tp_names)?;
+                        }
+                        FuseStage::ReduceSum => {}
+                    }
                 }
             }
             Expr::Spread(x)
@@ -1258,6 +1279,11 @@ impl Checker {
                     self.subst_stmt(st, map);
                 }
             }
+            Stmt::Trace(body) => {
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
             Stmt::Batch {
                 source, size, body, ..
             } => {
@@ -1315,6 +1341,21 @@ impl Checker {
                 self.subst_expr(recv, map);
                 for a in args {
                     self.subst_expr(a, map);
+                }
+            }
+            Expr::Cast(value, target) => {
+                self.subst_expr(value, map);
+                *target = subst_ty(target, map);
+            }
+            Expr::Fuse { source, stages } => {
+                self.subst_expr(source, map);
+                for stage in stages {
+                    match stage {
+                        FuseStage::Map(expr) | FuseStage::Filter(expr) => {
+                            self.subst_expr(expr, map);
+                        }
+                        FuseStage::ReduceSum => {}
+                    }
                 }
             }
             Expr::Spread(x)
@@ -1518,7 +1559,7 @@ impl Checker {
                     && then_b.iter().any(Self::stmt_diverges)
                     && else_b.iter().any(Self::stmt_diverges)
             }
-            Stmt::Bench { body, .. } => body.iter().any(Self::stmt_diverges),
+            Stmt::Bench { body, .. } | Stmt::Trace(body) => body.iter().any(Self::stmt_diverges),
             _ => false,
         }
     }
@@ -2134,6 +2175,10 @@ impl Checker {
                 let mut child = env.clone();
                 self.check_block(body, &mut child, ret, origin, parallel)
             }
+            Stmt::Trace(body) => {
+                let mut child = env.clone();
+                self.check_block(body, &mut child, ret, origin, parallel)
+            }
             Stmt::Retry { count, body } => {
                 if self.check_expr_expected(count, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
                     self.mark_error_span(expr_span(count));
@@ -2519,6 +2564,76 @@ impl Checker {
                         other
                     )),
                 }
+            }
+            Expr::Cast(value, target) => {
+                let source = self.check_expr_expected(value, env, origin, None, fn_ret)?;
+                let numeric = |ty: &Ty| matches!(ty, Ty::I64 | Ty::F64);
+                if !numeric(&source) || !numeric(target) {
+                    self.mark_error_span(expr_span(value));
+                    return Err(format!(
+                        "E0308: `as` casts only support numeric types, found {:?} as {:?}",
+                        source, target
+                    ));
+                }
+                Ok(target.clone())
+            }
+            Expr::Fuse { source, stages } => {
+                let source_ty = self.check_expr_expected(source, env, origin, None, fn_ret)?;
+                let value_ty = match source_ty {
+                    Ty::List(elem) if matches!(*elem, Ty::I64 | Ty::F64) => *elem,
+                    other => {
+                        self.mark_error_span(expr_span(source));
+                        return Err(format!(
+                            "E0308: `fuse` source must be a list of numeric values, got {:?}",
+                            other
+                        ));
+                    }
+                };
+                let mut stage_env = env.clone();
+                stage_env.insert(
+                    "value".into(),
+                    VarInfo {
+                        ty: value_ty.clone(),
+                        mutable: false,
+                    },
+                );
+                let mut reduced = false;
+                for stage in stages {
+                    match stage {
+                        FuseStage::Map(expr) if !reduced => {
+                            let mapped =
+                                self.check_expr_expected(expr, &stage_env, origin, None, fn_ret)?;
+                            if mapped != value_ty {
+                                self.mark_error_span(expr_span(expr));
+                                return Err(format!(
+                                    "E0308: fused `map` must preserve element type {:?}, got {:?}",
+                                    value_ty, mapped
+                                ));
+                            }
+                        }
+                        FuseStage::Filter(expr) if !reduced => {
+                            if self.check_expr_expected(
+                                expr,
+                                &stage_env,
+                                origin,
+                                Some(&Ty::Bool),
+                                fn_ret,
+                            )? != Ty::Bool
+                            {
+                                self.mark_error_span(expr_span(expr));
+                                return Err(
+                                    "E0308: fused `filter` predicate must have type bool".into()
+                                );
+                            }
+                        }
+                        FuseStage::ReduceSum if !reduced => reduced = true,
+                        _ => return Err("E0308: `reduce sum` must be the final fuse stage".into()),
+                    }
+                }
+                if !reduced {
+                    return Err("E0308: fuse pipeline must end with `reduce sum`".into());
+                }
+                Ok(value_ty)
             }
             Expr::Try(inner) => {
                 let it = self.check_expr_expected(inner, env, origin, None, fn_ret)?;

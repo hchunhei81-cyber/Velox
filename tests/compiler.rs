@@ -2383,6 +2383,180 @@ fn main() -> void {
 }
 
 #[test]
+fn custom_keywords_compile_with_checked_semantics() {
+    let case = Case::new(
+        r#"
+fn add<T>(a: T, b: T) where T: Numeric -> T {
+    return a + b;
+}
+
+async fn ready() -> i64 {
+    return 40;
+}
+
+trace fn observed() -> i64 {
+    println("observed");
+    return 7;
+}
+
+fn main() -> void {
+    seal answer: i64 = await ready() as i64;
+    println(add(answer, 2));
+    println(observed());
+    println(observed());
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    let output = stdout(&run);
+    assert!(
+        output.starts_with("42\nobserved\n"),
+        "unexpected output: {output}"
+    );
+    assert!(
+        output.contains("[trace] observed:"),
+        "trace output missing: {output}"
+    );
+    assert!(
+        output.contains("[trace] observed: call 2,"),
+        "trace call count missing: {output}"
+    );
+    assert!(
+        output.ends_with("7\n"),
+        "trace return value changed: {output}"
+    );
+
+    let immutable = Case::new(
+        r#"
+fn main() -> void {
+    seal fixed = 1;
+    fixed = 2;
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !immutable.status.success(),
+        "seal binding unexpectedly mutable"
+    );
+
+    let bad_cast = Case::new(
+        r#"
+fn main() -> void {
+    let number: i64 = "not numeric" as i64;
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !bad_cast.status.success(),
+        "non-numeric cast unexpectedly compiled"
+    );
+
+    let bad_where = Case::new(
+        r#"
+fn identity<T>(value: T) where Unknown: Numeric -> T {
+    return value;
+}
+fn main() -> void {}
+"#,
+    )
+    .compile();
+    assert!(
+        !bad_where.status.success(),
+        "unknown where parameter unexpectedly compiled"
+    );
+
+    let bad_fuse = Case::new(
+        r#"
+fn main() -> void {
+    let total = fuse [1, 2] {
+        map value as f64;
+        reduce sum;
+    };
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !bad_fuse.status.success(),
+        "type-changing fused map unexpectedly compiled"
+    );
+}
+
+#[test]
+fn pulse_shard_and_fuse_execute() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    let values = [1, 2, 3, 4, 5];
+    let total = fuse values {
+        map value * value;
+        filter value > 10;
+        reduce sum;
+    };
+    println(total);
+    let ordered = fuse values {
+        filter value < 3;
+        map value * 10;
+        reduce sum;
+    };
+    println(ordered);
+
+    let mut shard_count = 0;
+    shard part in values size 2 {
+        shard_count = shard_count + 1;
+    }
+    println(shard_count);
+
+    let mut pulses = 0;
+    pulse every 1ms {
+        pulses = pulses + 1;
+        if pulses == 2 {
+            break;
+        }
+    }
+    println(pulses);
+}
+"#,
+    );
+    let run = case.compile_and_run();
+    assert!(run.status.success(), "runtime failed: {}", stderr(&run));
+    assert_eq!(stdout(&run), "41\n30\n3\n2\n");
+}
+
+#[test]
+fn pulse_intervals_and_shard_sizes_must_be_positive() {
+    let pulse = Case::new(
+        r#"
+fn main() -> void {
+    pulse every 0ms {}
+}
+"#,
+    );
+    let build = pulse.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+    let run = pulse.run();
+    assert!(!run.status.success());
+    assert!(stderr(&run).contains("sleep interval must be > 0"));
+
+    let shard = Case::new(
+        r#"
+fn main() -> void {
+    let values: [i64] = [];
+    shard part in values size 0 {}
+}
+"#,
+    );
+    let build = shard.compile();
+    assert!(build.status.success(), "compile failed: {}", stderr(&build));
+    let run = shard.run();
+    assert!(!run.status.success());
+    assert!(stderr(&run).contains("shard size must be > 0"));
+}
+
+#[test]
 fn project_29_immutable_refs_and_30_mutable_refs() {
     let case = Case::new(
         r#"

@@ -320,7 +320,7 @@
         ]
       });
       monaco.languages.setMonarchTokensProvider("velox",{tokenizer:{root:[
-        [/\b(fn|struct|type|trait|impl|enum|loop|defer|guard|unless|until|repeat|bench|retry|batch|cache|tensor|python|rust|java|sh|let|mut|return|break|continue|if|else|while|for|in|true|false|parallel|pub|export|using|import|match|switch)\b/,"keyword"],
+        [/\b(fn|struct|type|trait|impl|enum|loop|defer|guard|unless|until|repeat|bench|retry|batch|cache|tensor|python|rust|java|sh|let|mut|return|break|continue|if|else|while|for|in|true|false|parallel|pulse|shard|fuse|seal|trace|where|as|async|await|pub|export|using|import|match|switch)\b/,"keyword"],
         [/\b(i64|f64|bool|str|void)\b/,"type"],
         [/\b(print|println|write|len|assert|panic)\b/,"predefined"],
         [/\/\/.*$/,"comment"],[/#.*$/,"comment"],[/"([^"\\]|\\.)*"/,"string"],
@@ -335,6 +335,15 @@
         {label:"while",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"while ${1:condition} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
         {label:"for",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"for ${1:i} in ${2:0}..${3:10} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
         {label:"parallel for",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"parallel for ${1:i} in ${2:0}..${3:10} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"pulse",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"pulse every ${1:100}ms {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"shard",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"shard ${1:part} in ${2:values} size ${3:256} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"fuse",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"fuse ${1:values} {\\n    map ${2:value * value};\\n    filter ${3:value > 10};\\n    reduce sum;\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"seal",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"seal ${1:name}: ${2:i64} = ${3:value};",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"trace fn",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"trace fn ${1:name}(${2}) -> ${3:i64} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"async fn",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"async fn ${1:ready}() -> ${2:i64} {\\n    return ${3:42};\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"where",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"where ${1:T}: ${2:Numeric}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"as",kind:monaco.languages.CompletionItemKind.Keyword,insertText:" as ${1:f64}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"await",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"await ${1:ready()}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
         {label:"enum",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"enum ${1:Name} {\\n    ${2:Variant},\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
         {label:"trait",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"trait ${1:Name} {\\n    fn ${2:method}(${3:self});\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
         {label:"impl",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"impl ${1:Trait} for ${2:Type} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},

@@ -39,6 +39,15 @@ pub enum Tok {
     True,
     False,
     Parallel,
+    Pulse,
+    Shard,
+    Fuse,
+    Seal,
+    Trace,
+    Where,
+    As,
+    Async,
+    Await,
     Public,
     Export,
     LParen,
@@ -359,6 +368,15 @@ impl<'a> Lexer<'a> {
                     "true" => Tok::True,
                     "false" => Tok::False,
                     "parallel" => Tok::Parallel,
+                    "pulse" => Tok::Pulse,
+                    "shard" => Tok::Shard,
+                    "fuse" => Tok::Fuse,
+                    "seal" => Tok::Seal,
+                    "trace" => Tok::Trace,
+                    "where" => Tok::Where,
+                    "as" => Tok::As,
+                    "async" => Tok::Async,
+                    "await" => Tok::Await,
                     "pub" => Tok::Public,
                     "export" => Tok::Export,
                     _ => Tok::Ident(s),
@@ -754,6 +772,26 @@ mod syntax_keyword_tests {
         assert!(tokens.contains(&Tok::Public));
         assert!(tokens.contains(&Tok::Ident("public".into())));
         assert!(tokens.contains(&Tok::Ident("private".into())));
+    }
+
+    #[test]
+    fn custom_language_keywords_are_reserved_tokens() {
+        let tokens = Lexer::new("pulse shard fuse seal trace where as async await")
+            .tokenize()
+            .unwrap();
+        for keyword in [
+            Tok::Pulse,
+            Tok::Shard,
+            Tok::Fuse,
+            Tok::Seal,
+            Tok::Trace,
+            Tok::Where,
+            Tok::As,
+            Tok::Async,
+            Tok::Await,
+        ] {
+            assert!(tokens.contains(&keyword), "missing token: {keyword:?}");
+        }
     }
 }
 

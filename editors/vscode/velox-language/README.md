@@ -56,6 +56,9 @@ Alternatively, use **Extensions: Install from VSIX...** after packaging the exte
 | `using` / `import` | Module and source imports |
 | `pub` / `export` | Module visibility |
 | `guard` / `retry` / `cache` | Advanced keyword templates |
+| `pulse` / `shard` / `fuse` | Timed loops, parallel list slices, and fused numeric pipelines |
+| `seal` / `trace` / `where` / `as` | Immutable bindings, call timing, generic constraints, and numeric casts |
+| `async` / `await` | Immediately-completing synchronous functions; no task scheduler |
 
 ## Current limitations
 

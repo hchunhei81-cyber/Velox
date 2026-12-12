@@ -107,6 +107,21 @@ impl Parser {
             }
         }
     }
+
+    fn fresh_internal_name(&self, prefix: &str) -> String {
+        let mut suffix = self.pos;
+        loop {
+            let candidate = format!("__velox_{}_{}", prefix, suffix);
+            if !self
+                .toks
+                .iter()
+                .any(|token| matches!(&token.kind, Tok::Ident(name) if name.as_str() == candidate))
+            {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
     fn ty(&mut self) -> Result<Ty, String> {
         let first = self.opt_ty()?;
         if *self.peek() != Tok::Pipe {
@@ -283,6 +298,16 @@ impl Parser {
                 continue;
             }
 
+            let mut pre_async = false;
+            let mut pre_trace = false;
+            while matches!(self.peek(), Tok::Async | Tok::Trace) {
+                match self.bump() {
+                    Tok::Async => pre_async = true,
+                    Tok::Trace => pre_trace = true,
+                    _ => unreachable!(),
+                }
+            }
+
             let pre_cached = if *self.peek() == Tok::Cache {
                 self.bump();
                 true
@@ -302,9 +327,23 @@ impl Parser {
                 _ => Vis::Private,
             };
 
+            while matches!(self.peek(), Tok::Async | Tok::Trace) {
+                match self.bump() {
+                    Tok::Async => pre_async = true,
+                    Tok::Trace => pre_trace = true,
+                    _ => unreachable!(),
+                }
+            }
+
             if pre_cached && !matches!(self.peek(), Tok::Fn | Tok::Cache) {
                 self.error_span = Some(self.current_span());
                 return Err("E0103: `cache` modifier is only valid on functions".into());
+            }
+            if (pre_async || pre_trace) && !matches!(self.peek(), Tok::Fn | Tok::Cache) {
+                self.error_span = Some(self.current_span());
+                return Err(
+                    "E0103: `async` and `trace` modifiers are only valid on functions".into(),
+                );
             }
 
             match self.peek() {
@@ -478,6 +517,10 @@ impl Parser {
                     if pre_cached {
                         f.cached = true;
                     }
+                    if pre_trace {
+                        let body = std::mem::take(&mut f.body);
+                        f.body = vec![Stmt::Trace(body)];
+                    }
                     fns.push(f);
                 }
             }
@@ -496,7 +539,7 @@ impl Parser {
     fn method_def(&mut self, vis: Vis, target_name: &str) -> Result<FnDef, String> {
         self.eat(&Tok::Fn)?;
         let name = self.ident()?;
-        let type_params = self.type_params_decl()?;
+        let mut type_params = self.type_params_decl()?;
         self.eat(&Tok::LParen)?;
         let mut params = Vec::new();
         let mut default_params = Vec::new();
@@ -546,6 +589,7 @@ impl Parser {
             }
         }
         self.eat(&Tok::RParen)?;
+        self.where_clause(&mut type_params)?;
         let ret = if *self.peek() == Tok::Arrow {
             self.bump();
             self.ty()?
@@ -567,6 +611,41 @@ impl Parser {
         })
     }
 
+    fn where_clause(&mut self, type_params: &mut [GenericParam]) -> Result<(), String> {
+        if *self.peek() != Tok::Where {
+            return Ok(());
+        }
+        self.bump();
+        loop {
+            let name = self.ident()?;
+            let param = type_params
+                .iter_mut()
+                .find(|param| param.name == name)
+                .ok_or_else(|| {
+                    format!(
+                        "E0308: `where` constraint refers to unknown type parameter `{}`",
+                        name
+                    )
+                })?;
+            self.eat(&Tok::Colon)?;
+            loop {
+                let bound = self.ident()?;
+                if !param.bounds.contains(&bound) {
+                    param.bounds.push(bound);
+                }
+                if *self.peek() != Tok::Plus {
+                    break;
+                }
+                self.bump();
+            }
+            if *self.peek() != Tok::Comma {
+                break;
+            }
+            self.bump();
+        }
+        Ok(())
+    }
+
     fn fn_def(&mut self, vis: Vis) -> Result<FnDef, String> {
         let cached = if *self.peek() == Tok::Cache {
             self.bump();
@@ -576,7 +655,7 @@ impl Parser {
         };
         self.eat(&Tok::Fn)?;
         let name = self.ident()?;
-        let type_params = self.type_params_decl()?;
+        let mut type_params = self.type_params_decl()?;
         self.eat(&Tok::LParen)?;
         let mut params = Vec::new();
         let mut default_params = Vec::new();
@@ -613,6 +692,7 @@ impl Parser {
             }
         }
         self.eat(&Tok::RParen)?;
+        self.where_clause(&mut type_params)?;
         let ret = if *self.peek() == Tok::Arrow {
             self.bump();
             self.ty()?
@@ -649,6 +729,25 @@ impl Parser {
 
     fn stmt(&mut self) -> Result<Stmt, String> {
         match self.peek() {
+            Tok::Seal => {
+                self.bump();
+                let name = self.ident()?;
+                let ty = if *self.peek() == Tok::Colon {
+                    self.bump();
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.eat(&Tok::Eq)?;
+                let init = self.expr()?;
+                self.eat(&Tok::Semi)?;
+                Ok(Stmt::Let {
+                    name,
+                    mut_: false,
+                    ty,
+                    init,
+                })
+            }
             Tok::Let => {
                 self.bump();
                 let mut_ = if *self.peek() == Tok::Mut {
@@ -839,6 +938,49 @@ impl Parser {
                 let body = self.block()?;
                 Ok(Stmt::Until { cond, body })
             }
+            Tok::Pulse => {
+                self.bump();
+                let every = self.ident()?;
+                if every != "every" {
+                    self.error_span = self.last_span;
+                    return Err(format!("E0103: expected `every`, got `{}`", every));
+                }
+                let interval = self.expr()?;
+                if matches!(self.peek(), Tok::Ident(unit) if unit == "ms") {
+                    self.bump();
+                }
+                let first_name = self.fresh_internal_name("pulse_first");
+                let sleep = Stmt::Expr(Expr::Call(
+                    "sleep_ms".into(),
+                    vec![CallArg {
+                        name: None,
+                        value: interval,
+                        spread: false,
+                    }],
+                ));
+                let mut body = vec![
+                    Stmt::If(
+                        Expr::Not(Box::new(Expr::Var(first_name.clone()))),
+                        vec![sleep],
+                        Vec::new(),
+                    ),
+                    Stmt::Assign(first_name.clone(), Expr::Bool(false)),
+                ];
+                body.extend(self.block()?);
+                Ok(Stmt::If(
+                    Expr::Bool(true),
+                    vec![
+                        Stmt::Let {
+                            name: first_name,
+                            mut_: true,
+                            ty: Some(Ty::Bool),
+                            init: Expr::Bool(true),
+                        },
+                        Stmt::While(Expr::Bool(true), body),
+                    ],
+                    Vec::new(),
+                ))
+            }
             Tok::Repeat => {
                 self.bump();
                 let count = self.expr()?;
@@ -875,6 +1017,119 @@ impl Parser {
                     size,
                     body,
                 })
+            }
+            Tok::Shard => {
+                self.bump();
+                let var = self.ident()?;
+                self.eat(&Tok::In)?;
+                let source = self.expr()?;
+                let size_kw = self.ident()?;
+                if size_kw != "size" {
+                    self.error_span = self.last_span;
+                    return Err(format!("E0103: expected `size`, got `{}`", size_kw));
+                }
+                let size = self.expr()?;
+                let body = self.block()?;
+
+                let source_name = self.fresh_internal_name("shard_source");
+                let size_name = self.fresh_internal_name("shard_size");
+                let index_name = self.fresh_internal_name("shard_index");
+                let length = Expr::MethodCall(
+                    Box::new(Expr::Var(source_name.clone())),
+                    "len".into(),
+                    Vec::new(),
+                );
+                let size_var = Expr::Var(size_name.clone());
+                let count = Expr::Bin(
+                    Box::new(Expr::Bin(
+                        Box::new(length.clone()),
+                        BinOp::Add,
+                        Box::new(Expr::Bin(
+                            Box::new(size_var.clone()),
+                            BinOp::Sub,
+                            Box::new(Expr::Int(1)),
+                        )),
+                    )),
+                    BinOp::Div,
+                    Box::new(size_var.clone()),
+                );
+                let chunk_start = Expr::Bin(
+                    Box::new(Expr::Var(index_name.clone())),
+                    BinOp::Mul,
+                    Box::new(size_var.clone()),
+                );
+                let chunk_end_candidate = Expr::Bin(
+                    Box::new(chunk_start.clone()),
+                    BinOp::Add,
+                    Box::new(size_var),
+                );
+                let chunk_end = Expr::Ternary(
+                    Box::new(Expr::Bin(
+                        Box::new(chunk_end_candidate.clone()),
+                        BinOp::Gt,
+                        Box::new(length.clone()),
+                    )),
+                    Box::new(length),
+                    Box::new(chunk_end_candidate),
+                );
+                let mut shard_body = vec![Stmt::Let {
+                    name: var,
+                    mut_: false,
+                    ty: None,
+                    init: Expr::Slice(
+                        Box::new(Expr::Var(source_name.clone())),
+                        Box::new(chunk_start),
+                        Box::new(chunk_end),
+                        false,
+                    ),
+                }];
+                shard_body.extend(body);
+
+                let assert_size = Stmt::Expr(Expr::Call(
+                    "assert".into(),
+                    vec![
+                        CallArg {
+                            name: None,
+                            value: Expr::Bin(
+                                Box::new(Expr::Var(size_name.clone())),
+                                BinOp::Gt,
+                                Box::new(Expr::Int(0)),
+                            ),
+                            spread: false,
+                        },
+                        CallArg {
+                            name: None,
+                            value: Expr::Str("shard size must be > 0".into()),
+                            spread: false,
+                        },
+                    ],
+                ));
+                Ok(Stmt::If(
+                    Expr::Bool(true),
+                    vec![
+                        Stmt::Let {
+                            name: source_name.clone(),
+                            mut_: false,
+                            ty: None,
+                            init: source,
+                        },
+                        Stmt::Let {
+                            name: size_name,
+                            mut_: false,
+                            ty: None,
+                            init: size,
+                        },
+                        assert_size,
+                        Stmt::ParallelFor {
+                            var: index_name,
+                            start: Expr::Int(0),
+                            end: count,
+                            inclusive: false,
+                            body: shard_body,
+                        },
+                    ],
+                    Vec::new(),
+                ))
             }
             Tok::Tensor => {
                 self.bump();
@@ -1337,6 +1592,13 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
+        if *self.peek() == Tok::Await {
+            self.bump();
+            let start = self.last_span.unwrap_or_default().start;
+            let inner = self.unary()?;
+            let end = expr_span(&inner).map(|s| s.end).unwrap_or(start);
+            return Ok(located(inner, Span { start, end }));
+        }
         if *self.peek() == Tok::Minus {
             self.bump();
             let start = self.last_span.unwrap_or_default().start;
@@ -1440,6 +1702,16 @@ impl Parser {
                 self.eat(&Tok::RBracket)?;
                 let start = base_start;
                 let end = self.last_span.map(|s| s.end);
+                e = match (start, end) {
+                    (Some(start), Some(end)) => located(node, Span { start, end }),
+                    _ => node,
+                };
+            } else if *self.peek() == Tok::As {
+                self.bump();
+                let ty = self.ty()?;
+                let start = expr_span(&e).map(|s| s.start);
+                let end = self.last_span.map(|s| s.end);
+                let node = Expr::Cast(Box::new(e), ty);
                 e = match (start, end) {
                     (Some(start), Some(end)) => located(node, Span { start, end }),
                     _ => node,
@@ -1645,6 +1917,55 @@ impl Parser {
                 let end = self.last_span.unwrap_or(token_span).end;
                 Ok(located(
                     Expr::Loop { label: None, body },
+                    Span {
+                        start: token_span.start,
+                        end,
+                    },
+                ))
+            }
+            Tok::Fuse => {
+                self.condition_depth += 1;
+                let source = self.expr();
+                self.condition_depth -= 1;
+                let source = source?;
+                self.eat(&Tok::LBrace)?;
+                let mut stages = Vec::new();
+                let mut reduced = false;
+                while *self.peek() != Tok::RBrace {
+                    let stage = self.ident()?;
+                    match stage.as_str() {
+                        "map" if !reduced => stages.push(FuseStage::Map(self.expr()?)),
+                        "filter" if !reduced => stages.push(FuseStage::Filter(self.expr()?)),
+                        "reduce" if !reduced => {
+                            let operation = self.ident()?;
+                            if operation != "sum" {
+                                return Err(format!(
+                                    "E0308: unsupported fuse reduction `{}`; use `reduce sum`",
+                                    operation
+                                ));
+                            }
+                            stages.push(FuseStage::ReduceSum);
+                            reduced = true;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "E0103: invalid fuse stage `{}` or stage after reduce",
+                                stage
+                            ))
+                        }
+                    }
+                    self.eat(&Tok::Semi)?;
+                }
+                self.eat(&Tok::RBrace)?;
+                if !reduced {
+                    return Err("E0308: fuse pipeline must end with `reduce sum`".into());
+                }
+                let end = self.last_span.unwrap_or(token_span).end;
+                Ok(located(
+                    Expr::Fuse {
+                        source: Box::new(source),
+                        stages,
+                    },
                     Span {
                         start: token_span.start,
                         end,
@@ -2065,6 +2386,15 @@ fn tok_desc(t: &Tok) -> String {
         Tok::Bench => "bench".into(),
         Tok::Retry => "retry".into(),
         Tok::Batch => "batch".into(),
+        Tok::Pulse => "pulse".into(),
+        Tok::Shard => "shard".into(),
+        Tok::Fuse => "fuse".into(),
+        Tok::Seal => "seal".into(),
+        Tok::Trace => "trace".into(),
+        Tok::Where => "where".into(),
+        Tok::As => "as".into(),
+        Tok::Async => "async".into(),
+        Tok::Await => "await".into(),
         Tok::Cache => "cache".into(),
         Tok::Tensor => "tensor".into(),
         Tok::Sh => "sh".into(),

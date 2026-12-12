@@ -17,6 +17,7 @@ pub struct CEmitter {
     struct_fields: HashMap<String, HashMap<String, Ty>>,
     enum_defs: HashMap<String, EnumDef>,
     defer_stack: Vec<Vec<Stmt>>,
+    trace_stack: Vec<(String, String, String)>,
     loop_labels: Vec<CLoopFrame>,
     error: Option<String>,
     current_fn: String,
@@ -34,6 +35,7 @@ impl CEmitter {
             struct_fields: HashMap::new(),
             enum_defs: HashMap::new(),
             defer_stack: Vec::new(),
+            trace_stack: Vec::new(),
             loop_labels: Vec::new(),
             error: None,
             current_fn: String::new(),
@@ -54,13 +56,16 @@ impl CEmitter {
             "#if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)\n#define _POSIX_C_SOURCE 200809L\n#endif\n",
         );
         self.out
-            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#include <sys/wait.h>\n\n");
+            .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdatomic.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#include <sys/wait.h>\n\n");
         self.out.push_str("typedef const char* velox_str;\n");
         self.out.push_str(
             "static double velox_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0; }\n",
         );
         self.out.push_str(
             "static void velox_panic(const char *msg) { fprintf(stderr, \"PANIC: %s\\n\", msg); exit(1); }\n",
+        );
+        self.out.push_str(
+            "static void velox_sleep_ms(int64_t ms) { if (ms <= 0) velox_panic(\"sleep interval must be > 0\"); struct timespec req = { ms / 1000, (ms % 1000) * 1000000 }; if (nanosleep(&req, NULL) != 0) velox_panic(\"sleep_ms failed\"); }\n",
         );
         self.out.push_str(
             "typedef struct { int64_t start; int64_t end; bool inclusive; } velox_range;\n",
@@ -825,6 +830,7 @@ static double velox_py_call_f64(const char *module_name,
             }
             self.var_ty.clear();
             self.defer_stack.clear();
+            self.trace_stack.clear();
             self.loop_labels.clear();
             self.current_fn = f.name.clone();
             for (pn, pt) in &f.params {
@@ -958,6 +964,16 @@ static double velox_py_call_f64(const char *module_name,
         }
     }
 
+    fn emit_trace_ends(&mut self, ind: usize) {
+        let pad = "  ".repeat(ind);
+        for (label, start, count) in self.trace_stack.iter().rev() {
+            self.out.push_str(&format!(
+                "{}printf(\"[trace] %s: call %llu, %.3fms\\n\", {}, (unsigned long long){}, velox_now_ms() - {});\n",
+                pad, label, count, start
+            ));
+        }
+    }
+
     fn emit_stmt(&mut self, s: &Stmt, ind: usize) {
         let pad = "  ".repeat(ind);
         match s {
@@ -1066,18 +1082,20 @@ static double velox_py_call_f64(const char *module_name,
                         .cloned()
                         .unwrap_or(Ty::Void);
                     let ex = self.coerce_expr(e, &ret_ty);
-                    if self.defer_stack.is_empty() {
+                    if self.defer_stack.is_empty() && self.trace_stack.is_empty() {
                         self.out.push_str(&format!("{}return {};\n", pad, ex));
                     } else {
                         let tmp = self.fresh_temp();
                         self.out
                             .push_str(&format!("{}{} {} = {};\n", pad, c_ty(&ret_ty), tmp, ex));
                         self.emit_defers(ind);
+                        self.emit_trace_ends(ind);
                         self.out.push_str(&format!("{}return {};\n", pad, tmp));
                     }
                 }
                 None => {
                     self.emit_defers(ind);
+                    self.emit_trace_ends(ind);
                     if self.current_fn == "main" {
                         self.out.push_str(&format!("{}return 0;\n", pad));
                     } else {
@@ -1352,6 +1370,31 @@ static double velox_py_call_f64(const char *module_name,
                 self.out.push_str(&format!(
                     "{}  printf(\"[bench] %s: %.3fms\\n\", {}, velox_now_ms() - {});\n{}}}\n",
                     pad, lvar, t0, pad
+                ));
+                self.var_ty = saved;
+            }
+            Stmt::Trace(body) => {
+                let saved = self.var_ty.clone();
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let label = format!("\"{}\"", self.current_fn.replace('"', "\\\""));
+                let lvar = format!("_trace_lbl_{}", id);
+                let t0 = format!("_trace_t0_{}", id);
+                let count = format!("_trace_calls_{}", id);
+                let call_id = format!("_trace_call_{}", id);
+                self.out.push_str(&format!(
+                    "{}{{\n{}  static _Atomic uint64_t {} = 0;\n{}  uint64_t {} = atomic_fetch_add_explicit(&{}, 1, memory_order_relaxed) + 1;\n{}  velox_str {} = {};\n{}  double {} = velox_now_ms();\n",
+                    pad, pad, count, pad, call_id, count, pad, lvar, label, pad, t0
+                ));
+                self.trace_stack
+                    .push((lvar.clone(), t0.clone(), call_id.clone()));
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.trace_stack.pop();
+                self.out.push_str(&format!(
+                    "{}  printf(\"[trace] %s: call %llu, %.3fms\\n\", {}, (unsigned long long){}, velox_now_ms() - {});\n{}}}\n",
+                    pad, lvar, call_id, t0, pad
                 ));
                 self.var_ty = saved;
             }
@@ -1781,6 +1824,11 @@ static double velox_py_call_f64(const char *module_name,
                 Ty::Ref(t) | Ty::MutRef(t) => *t,
                 other => other,
             },
+            Expr::Cast(_, target) => target.clone(),
+            Expr::Fuse { source, .. } => match self.expr_ty(source) {
+                Ty::List(elem) => *elem,
+                _ => Ty::I64,
+            },
             Expr::Switch(_, arms) => arms
                 .first()
                 .map(|a| self.expr_ty(&a.value))
@@ -2144,6 +2192,55 @@ static double velox_py_call_f64(const char *module_name,
             }
             Expr::Ref(inner) | Expr::MutRef(inner) => format!("(&({}))", self.expr(inner)),
             Expr::Deref(inner) => format!("(*({}))", self.expr(inner)),
+            Expr::Cast(inner, target) => {
+                format!("(({})({}))", c_ty(target), self.expr(inner))
+            }
+            Expr::Fuse { source, stages } => {
+                let elem_ty = match self.expr_ty(source) {
+                    Ty::List(elem) => *elem,
+                    _ => Ty::I64,
+                };
+                let suffix = list_suffix(&elem_ty);
+                let source_expr = self.expr(source);
+                let list_handle = self.fresh_temp();
+                let list_length = self.fresh_temp();
+                let index = self.fresh_temp();
+                let sum = self.fresh_temp();
+                let value_var = c_var_name("value");
+                let previous_value_ty = self.var_ty.insert("value".into(), elem_ty.clone());
+                let mut stage_code = Vec::new();
+                for stage in stages {
+                    match stage {
+                        FuseStage::Map(expr) => {
+                            stage_code.push(format!("{value_var} = {}; ", self.expr(expr)))
+                        }
+                        FuseStage::Filter(expr) => {
+                            stage_code.push(format!("if (!({})) continue; ", self.expr(expr)))
+                        }
+                        FuseStage::ReduceSum => {}
+                    }
+                }
+                if let Some(previous) = previous_value_ty {
+                    self.var_ty.insert("value".into(), previous);
+                } else {
+                    self.var_ty.remove("value");
+                }
+
+                let c_elem = c_ty(&elem_ty);
+                let mut code = format!(
+                    "({{ int64_t {list_handle} = {source_expr}; int64_t {list_length} = velox_list_{suffix}_len({list_handle}); {c_elem} {sum} = 0; for (int64_t {index} = 0; {index} < {list_length}; {index}++) {{ {c_elem} {value_var} = velox_list_{suffix}_get({list_handle}, {index}); ",
+                );
+                for stage in stage_code {
+                    code.push_str(&stage);
+                }
+                if elem_ty == Ty::I64 {
+                    code.push_str(&format!("{sum} = velox_i64_add({sum}, {value_var}); "));
+                } else {
+                    code.push_str(&format!("{sum} += {value_var}; "));
+                }
+                code.push_str(&format!("}} {sum}; }})"));
+                code
+            }
             Expr::Try(inner) => {
                 let it = self.expr_ty(inner);
                 let ic = self.expr(inner);
@@ -2966,6 +3063,7 @@ static double velox_py_call_f64(const char *module_name,
                     "list_i64_get" => Some(("velox_list_i64_get", 2)),
                     "list_i64_set" => Some(("velox_list_i64_set", 3)),
                     "list_i64_len" => Some(("velox_list_i64_len", 1)),
+                    "sleep_ms" => Some(("velox_sleep_ms", 1)),
                     _ => None,
                 };
                 if let Some((helper, count)) = builtin {
@@ -3577,6 +3675,28 @@ fn collect_expr_tuples(
                 other => other,
             }
         }
+        Expr::Cast(inner, target) => {
+            collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out);
+            target.clone()
+        }
+        Expr::Fuse { source, stages } => {
+            let source_ty = collect_expr_tuples(source, var_ty, struct_fields, fn_ret, seen, out);
+            let elem_ty = match source_ty {
+                Ty::List(elem) => *elem,
+                _ => Ty::I64,
+            };
+            let mut stage_var_ty = var_ty.clone();
+            stage_var_ty.insert("value".into(), elem_ty.clone());
+            for stage in stages {
+                match stage {
+                    FuseStage::Map(expr) | FuseStage::Filter(expr) => {
+                        collect_expr_tuples(expr, &stage_var_ty, struct_fields, fn_ret, seen, out);
+                    }
+                    FuseStage::ReduceSum => {}
+                }
+            }
+            elem_ty
+        }
         Expr::Try(inner) => {
             match collect_expr_tuples(inner, var_ty, struct_fields, fn_ret, seen, out) {
                 Ty::Result(ok_t, _) => *ok_t,
@@ -3937,6 +4057,9 @@ fn collect_stmt_tuples(
             | Stmt::Bench { label: e, body }
             | Stmt::Retry { count: e, body } => {
                 collect_expr_tuples(e, var_ty, struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+            }
+            Stmt::Trace(body) => {
                 collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
             }
             Stmt::Batch {

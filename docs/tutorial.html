@@ -323,10 +323,15 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>type</code></td><td>声明类型别名或命名类型；具体语法以 parser 测试为准。</td><td><code>type Score = i64;</code></td></tr>
               <tr><td><code>trait</code></td><td>声明一组类型可实现的接口或约束。</td><td><code>trait Display { fn to_text(self) -> str; }</code></td></tr>
               <tr><td><code>impl</code></td><td>为类型实现 trait 或提供方法实现。</td><td><code>impl Display for Point { fn to_text(self) -> str { return "Point"; } }</code></td></tr>
+              <tr><td><code>where</code></td><td data-i18n="kwWhere">在泛型参数列表之后声明 trait 约束；约束会由类型检查器验证。</td><td><code>fn add&lt;T&gt;(a: T, b: T) where T: Numeric -&gt; T { return a + b; }</code></td></tr>
               <tr><td><code>enum</code></td><td>声明有限取值集合的枚举类型。</td><td><code>enum Direction { North, South }</code></td></tr>
+              <tr><td><code>async</code></td><td data-i18n="kwAsync">声明立即执行并立即完成的函数；当前不会创建后台任务或并发 Future。</td><td><code>async fn ready() -&gt; i64 { return 42; }</code></td></tr>
+              <tr><td><code>await</code></td><td data-i18n="kwAwait">取出立即完成调用的结果；当前语义是同步求值，不会挂起或切换任务。</td><td><code>let value = await ready();</code></td></tr>
               <tr><td><code>loop</code></td><td>开始无条件循环；通常配合 <code>break</code> 或 <code>return</code>退出。</td><td><code>loop { break; }</code></td></tr>
               <tr><td><code>let</code></td><td>声明不可变变量绑定。</td><td><code>let count: i64 = 10;</code></td></tr>
               <tr><td><code>mut</code></td><td>修饰 <code>let</code> 声明，允许变量重新赋值。</td><td><code>let mut count: i64 = 10; count = 11;</code></td></tr>
+              <tr><td><code>seal</code></td><td data-i18n="kwSeal">声明不可重新赋值的绑定，与不带 <code>mut</code> 的 <code>let</code> 一样不可变。</td><td><code>seal answer: i64 = 42;</code></td></tr>
+              <tr><td><code>as</code></td><td data-i18n="kwAs">显式转换数值类型；目前仅支持 <code>i64</code> 与 <code>f64</code> 之间转换。</td><td><code>let ratio: f64 = count as f64;</code></td></tr>
               <tr><td><code>return</code></td><td>立即从函数返回；带值时写返回表达式。</td><td><code>if ok { return value; }</code></td></tr>
               <tr><td><code>break</code></td><td>跳出当前循环或带标签的循环块。</td><td><code>while true { break; }</code></td></tr>
               <tr><td><code>continue</code></td><td>结束当前循环迭代，并进入下一次迭代。</td><td><code>for i in 0..10 { if i == 3 { continue; } }</code></td></tr>
@@ -335,12 +340,15 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>while</code></td><td>只要条件为真就重复执行代码块。</td><td><code>while count &gt; 0 { count = count - 1; }</code></td></tr>
               <tr><td><code>for</code></td><td>遍历范围或可迭代序列。</td><td><code>for i in 0..5 { println(i); }</code></td></tr>
               <tr><td><code>in</code></td><td>把 <code>for</code> 循环中的迭代变量与范围或集合连接起来。</td><td><code>for item in 0..10 { println(item); }</code></td></tr>
-              <tr><td><code>parallel</code></td><td>声明并行执行的循环或任务；具体支持范围以实现为准。</td><td><code>parallel for i in 0..100 { println(i); }</code></td></tr>
+              <tr><td><code>parallel</code></td><td>配合 <code>for</code> 并行遍历整数范围；共享写入须符合并行归约规则。</td><td><code>parallel for i in 0..100 { println(i); }</code></td></tr>
+              <tr><td><code>pulse</code></td><td data-i18n="kwPulse">循环执行代码块，并在每轮代码块后等待指定的整数毫秒；使用 <code>break</code> 或 <code>return</code> 结束。</td><td><code>pulse every 100ms { sample(); }</code></td></tr>
+              <tr><td><code>shard</code></td><td data-i18n="kwShard">将数值列表切成指定大小的分片，并并行处理每个分片；循环变量是一个列表。</td><td><code>shard part in readings size 256 { analyze(part); }</code></td></tr>
+              <tr><td><code>fuse</code></td><td data-i18n="kwFuse">将数值列表的 <code>map</code>、<code>filter</code> 与 <code>reduce sum</code> 融合到单次遍历；map 保持元素类型。</td><td><code>let total = fuse values { map value * value; filter value &gt; 10; reduce sum; };</code></td></tr>
               <tr><td><code>defer</code></td><td>延迟执行清理工作，直至所在作用域退出。</td><td><code>defer { println("cleaned"); }</code></td></tr>
               <tr><td><code>guard</code></td><td>守卫条件；条件不满足时执行提前退出分支。</td><td><code>guard ready else { return; }</code></td></tr>
               <tr><td><code>unless</code></td><td>条件为假时执行代码块。</td><td><code>unless complete { retry(); }</code></td></tr>
               <tr><td><code>until</code></td><td>重复执行，直到条件变为真。</td><td><code>until ready { poll(); }</code></td></tr>
-              <tr><td><code>repeat</code></td><td>重复执行代码块；具体次数形式以实现支持为准。</td><td><code>repeat { tick(); }</code></td></tr>
+              <tr><td><code>repeat</code></td><td>按给定的非负整数次数重复执行代码块。</td><td><code>repeat 3 { tick(); }</code></td></tr>
               <tr><td><code>match</code></td><td>根据值的模式选择分支。</td><td><code>match value { 0 =&gt; "zero", _ =&gt; "other" }</code></td></tr>
               <tr><td><code>switch</code></td><td>按可能值选择分支或动作；属于 lexer/LSP 已识别词汇。</td><td><code>switch mode { 0 =&gt; run_quick(), _ =&gt; run_full() }</code></td></tr>
               <tr><td><code>using</code></td><td>引入另一个 Velox 源文件作为依赖。</td><td><code>using "math.vx";</code></td></tr>
@@ -357,11 +365,12 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>rust</code></td><td>标记 Rust 外部代码块或 Rust 相关片段。</td><td><code>rust { "fn native() {}" }</code></td></tr>
               <tr><td><code>java</code></td><td>标记 Java 外部代码块或 Java 相关片段。</td><td><code>java { "class Native {}" }</code></td></tr>
               <tr><td><code>sh</code></td><td>标记 Shell 外部代码块或 Shell 命令片段。</td><td><code>sh { "echo hello" }</code></td></tr>
-              <tr><td><code>bench</code></td><td>标记基准测试代码或性能测量区块。</td><td><code>bench { run_once(); }</code></td></tr>
+              <tr><td><code>bench</code></td><td>测量代码块耗时，并在正常执行到块尾时输出结果。</td><td><code>bench "scan" { run_once(); }</code></td></tr>
+              <tr><td><code>trace</code></td><td data-i18n="kwTrace">修饰函数，逐次记录调用序号与耗时；包含提前返回路径。</td><td><code>trace fn analyze() -&gt; i64 { return 1; }</code></td></tr>
               <tr><td><code>retry</code></td><td>在失败后重试操作；次数或策略以实现支持为准。</td><td><code>retry 3 { connect(); }</code></td></tr>
-              <tr><td><code>batch</code></td><td>标记批量处理数据或任务的代码块。</td><td><code>batch { process(items); }</code></td></tr>
+              <tr><td><code>batch</code></td><td>把列表切成多个批次，并在每次循环中绑定一个列表切片。</td><td><code>batch part in items size 64 { process(part); }</code></td></tr>
               <tr><td><code>cache</code></td><td>标记可缓存的函数或计算结果。</td><td><code>cache fn expensive(n: i64) -> i64 { return n * n; }</code></td></tr>
-              <tr><td><code>tensor</code></td><td>标记张量或张量计算相关声明。</td><td><code>tensor weights;</code></td></tr>
+              <tr><td><code>tensor</code></td><td>声明张量数据；当前声明语法接收列表表达式。</td><td><code>tensor weights = [0.1, 0.2];</code></td></tr>
               <tr><td><code>print</code></td><td>输出数值、布尔值或文本，不自动换行。</td><td><code>print("hello");</code></td></tr>
               <tr><td><code>println</code></td><td>输出值并在末尾换行。</td><td><code>println("hello");</code></td></tr>
               <tr><td><code>write</code></td><td>向输出目标写入内容。</td><td><code>write("hello");</code></td></tr>
@@ -478,6 +487,206 @@ fn main() {
 
 # Expected output:
 42</code></pre></div>
+          <h3>复杂示例：组合新关键字</h3>
+          <p>下面的精简示例展示 <code>where</code>、<code>async/await</code>、<code>trace</code>、<code>seal</code>、<code>as</code>、<code>fuse</code>、<code>shard</code> 与 <code>pulse</code> 如何组合成一个数据分析流程。对应的完整示例位于 <code>example/complex.vx</code>。</p>
+          <div class="code-card">
+            <div class="code-head"><span>KEYWORD PIPELINE · COMPLEX.VX</span><button class="copy-btn" type="button" data-copy='struct PipelineReport {
+    item_count: i64,
+    fused_energy: i64,
+    shard_sum: i64,
+    shard_count: i64,
+    mean_value: f64,
+    trace_checksum: i64,
+    pulse_checksum: i64
+}
+
+fn add_constrained<T>(left: T, right: T) where T: Numeric -> T {
+    return left + right;
+}
+
+async fn immediate_value() -> i64 {
+    return 40;
+}
+
+trace fn traced_value(value: i64) -> i64 {
+    if value &lt; 0 {
+        return 0;
+    }
+
+    let mut checksum: i64 = 17;
+    for step in 0..value {
+        checksum = (checksum * 31 + step) % 1000000007;
+    }
+    return checksum;
+}
+
+fn fused_total(values: [i64], minimum: i64) -> i64 {
+    seal minimum_square: i64 = minimum * minimum;
+    return fuse values {
+        map value * value;
+        filter value &gt; minimum_square;
+        reduce sum;
+    };
+}
+
+fn build_pipeline_report(values: [i64]) -> PipelineReport {
+    let mut shard_sum: i64 = 0;
+    let mut shard_count: i64 = 0;
+    shard part in values size 2 {
+        shard_count = shard_count + 1;
+        let mut part_sum: i64 = 0;
+        for item in part {
+            part_sum = part_sum + item;
+        }
+        shard_sum = shard_sum + part_sum;
+    }
+
+    let mean_value: f64 = shard_sum as f64 / values.len() as f64;
+    let energy: i64 = fused_total(values, 3);
+    let trace_checksum: i64 = traced_value(shard_sum);
+    return PipelineReport {
+        item_count: values.len(),
+        fused_energy: energy,
+        shard_sum: shard_sum,
+        shard_count: shard_count,
+        mean_value: mean_value,
+        trace_checksum: trace_checksum,
+        pulse_checksum: pulse_count()
+    };
+}
+
+fn pulse_count() -> i64 {
+    let mut count: i64 = 0;
+    let mut checksum: i64 = 1;
+    pulse every 1ms {
+        count = count + 1;
+        checksum = (checksum * 17 + count) % 997;
+        if count == 5 {
+            break;
+        }
+    }
+    return checksum;
+}
+
+async fn run_pipeline(values: [i64]) -> PipelineReport {
+    return build_pipeline_report(values);
+}
+
+fn main() {
+    let values: [i64] = [1, 2, 3, 4, 5, 6, 7];
+    let report: PipelineReport = await run_pipeline(values);
+    let base: i64 = await immediate_value();
+    let adjusted: i64 = add_constrained(base, 2);
+
+    println(report.fused_energy);
+    println(report.shard_sum);
+    println(report.shard_count);
+    println(report.mean_value);
+    println(report.trace_checksum);
+    println(report.pulse_checksum);
+    println(adjusted);
+}'>复制</button></div>
+            <pre><code>struct PipelineReport {
+    item_count: i64,
+    fused_energy: i64,
+    shard_sum: i64,
+    shard_count: i64,
+    mean_value: f64,
+    trace_checksum: i64,
+    pulse_checksum: i64
+}
+
+fn add_constrained&lt;T&gt;(left: T, right: T) where T: Numeric -&gt; T {
+    return left + right;
+}
+
+async fn immediate_value() -&gt; i64 {
+    return 40;
+}
+
+trace fn traced_value(value: i64) -&gt; i64 {
+    if value &lt; 0 {
+        return 0;
+    }
+
+    let mut checksum: i64 = 17;
+    for step in 0..value {
+        checksum = (checksum * 31 + step) % 1000000007;
+    }
+    return checksum;
+}
+
+fn fused_total(values: [i64], minimum: i64) -&gt; i64 {
+    seal minimum_square: i64 = minimum * minimum;
+    return fuse values {
+        map value * value;
+        filter value &gt; minimum_square;
+        reduce sum;
+    };
+}
+
+fn build_pipeline_report(values: [i64]) -&gt; PipelineReport {
+    let mut shard_sum: i64 = 0;
+    let mut shard_count: i64 = 0;
+    shard part in values size 2 {
+        shard_count = shard_count + 1;
+        let mut part_sum: i64 = 0;
+        for item in part {
+            part_sum = part_sum + item;
+        }
+        shard_sum = shard_sum + part_sum;
+    }
+
+    let mean_value: f64 = shard_sum as f64 / values.len() as f64;
+    let energy: i64 = fused_total(values, 3);
+    let trace_checksum: i64 = traced_value(shard_sum);
+    return PipelineReport {
+        item_count: values.len(),
+        fused_energy: energy,
+        shard_sum: shard_sum,
+        shard_count: shard_count,
+        mean_value: mean_value,
+        trace_checksum: trace_checksum,
+        pulse_checksum: pulse_count()
+    };
+}
+
+fn pulse_count() -&gt; i64 {
+    let mut count: i64 = 0;
+    let mut checksum: i64 = 1;
+    pulse every 1ms {
+        count = count + 1;
+        checksum = (checksum * 17 + count) % 997;
+        if count == 5 {
+            break;
+        }
+    }
+    return checksum;
+}
+
+async fn run_pipeline(values: [i64]) -&gt; PipelineReport {
+    return build_pipeline_report(values);
+}
+
+fn main() {
+    let values: [i64] = [1, 2, 3, 4, 5, 6, 7];
+    let report: PipelineReport = await run_pipeline(values);
+    let base: i64 = await immediate_value();
+    let adjusted: i64 = add_constrained(base, 2);
+
+    println(report.fused_energy);
+    println(report.shard_sum);
+    println(report.shard_count);
+    println(report.mean_value);
+    println(report.trace_checksum);
+    println(report.pulse_checksum);
+    println(adjusted);
+}</code></pre>
+          </div>
+          <p class="small-note">说明：当前 <code>async/await</code> 是立即完成的同步求值，不会挂起或创建任务；<code>shard</code> 并行归约数值列表，<code>fuse</code> 将 map、filter 和末尾的 sum 融合为单次遍历。可在仓库根目录编译并运行完整示例：</p>
+          <div class="code-card"><div class="code-head"><span>COMPILE & RUN COMPLEX EXAMPLE</span><button class="copy-btn" type="button" data-copy='cargo run --bin veloxc -- example/complex.vx -o complex
+./complex'>复制</button></div><pre><code>cargo run --bin veloxc -- example/complex.vx -o complex
+./complex</code></pre></div>
           <div class="end-card">
             <span class="green-dot"></span>
             <h3 data-i18n="endTitle">Keep building Velox.</h3>

@@ -117,6 +117,11 @@ pub enum Expr {
     Ref(Box<Expr>),
     MutRef(Box<Expr>),
     Deref(Box<Expr>),
+    Cast(Box<Expr>, Ty),
+    Fuse {
+        source: Box<Expr>,
+        stages: Vec<FuseStage>,
+    },
     Switch(Box<Expr>, Vec<SwitchArm>),
     Loop {
         label: Option<String>,
@@ -129,6 +134,13 @@ pub enum Expr {
         args: Vec<Expr>,
     },
     Located(Box<Expr>, crate::lexer::Span),
+}
+
+#[derive(Debug, Clone)]
+pub enum FuseStage {
+    Map(Expr),
+    Filter(Expr),
+    ReduceSum,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -205,6 +217,7 @@ pub enum Stmt {
         label: Expr,
         body: Vec<Stmt>,
     },
+    Trace(Vec<Stmt>),
     Retry {
         count: Expr,
         body: Vec<Stmt>,
