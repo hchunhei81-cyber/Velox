@@ -1386,6 +1386,164 @@ impl Parser {
         Ok(fields)
     }
 
+    /// Parse comma-separated positional call arguments up to `)`.
+    fn parse_positional_call_args(&mut self) -> Result<Vec<CallArg>, String> {
+        let mut args = Vec::new();
+        while *self.peek() != Tok::RParen {
+            args.push(CallArg {
+                name: None,
+                value: self.expr()?,
+                spread: false,
+            });
+            if *self.peek() != Tok::Comma {
+                break;
+            }
+            self.bump();
+        }
+        self.eat(&Tok::RParen)?;
+        Ok(args)
+    }
+
+    /// Parse a parenthesized comma-separated identifier list: `(a, b, ...)`.
+    fn parse_ident_list_parens(&mut self) -> Result<Vec<String>, String> {
+        let mut items = Vec::new();
+        if *self.peek() != Tok::LParen {
+            return Ok(items);
+        }
+        self.bump();
+        while *self.peek() != Tok::RParen {
+            items.push(self.ident()?);
+            if *self.peek() != Tok::Comma {
+                break;
+            }
+            self.bump();
+        }
+        self.eat(&Tok::RParen)?;
+        Ok(items)
+    }
+
+    /// Parse a single `match` arm pattern.
+    fn parse_match_pattern(&mut self) -> Result<MatchPattern, String> {
+        match self.bump() {
+            Tok::Int(n) => Ok(MatchPattern::Int(n)),
+            Tok::True => Ok(MatchPattern::Bool(true)),
+            Tok::False => Ok(MatchPattern::Bool(false)),
+            Tok::Str(s) => Ok(MatchPattern::Str(s)),
+            Tok::Minus => match self.bump() {
+                Tok::Int(n) => Ok(MatchPattern::Int(-n)),
+                other => {
+                    self.error_span = self.last_span;
+                    Err(format!(
+                        "expected integer after `-` in match pattern, got {:?}",
+                        other
+                    ))
+                }
+            },
+            Tok::Ident(ref name) if name == "_" => Ok(MatchPattern::Wildcard),
+            Tok::Ident(pname) if pname == "Ok" && *self.peek() == Tok::LParen => {
+                self.bump();
+                let bind = self.ident()?;
+                self.eat(&Tok::RParen)?;
+                Ok(MatchPattern::Ok(bind))
+            }
+            Tok::Ident(pname) if pname == "Err" && *self.peek() == Tok::LParen => {
+                self.bump();
+                let bind = self.ident()?;
+                self.eat(&Tok::RParen)?;
+                Ok(MatchPattern::Err(bind))
+            }
+            Tok::Ident(pname) if *self.peek() == Tok::ColonColon => {
+                self.bump();
+                let variant = self.ident()?;
+                let bindings = self.parse_ident_list_parens()?;
+                Ok(MatchPattern::Variant {
+                    enum_name: Some(pname),
+                    variant,
+                    bindings,
+                })
+            }
+            Tok::Ident(pname) if *self.peek() == Tok::LParen => {
+                let bindings = self.parse_ident_list_parens()?;
+                Ok(MatchPattern::Variant {
+                    enum_name: None,
+                    variant: pname,
+                    bindings,
+                })
+            }
+            Tok::Ident(pname) if *self.peek() == Tok::LBrace => {
+                self.bump();
+                let mut fields = Vec::new();
+                while *self.peek() != Tok::RBrace {
+                    let f = self.ident()?;
+                    let b = if *self.peek() == Tok::Colon {
+                        self.bump();
+                        self.ident()?
+                    } else {
+                        f.clone()
+                    };
+                    fields.push((f, b));
+                    if *self.peek() != Tok::Comma {
+                        break;
+                    }
+                    self.bump();
+                }
+                self.eat(&Tok::RBrace)?;
+                Ok(MatchPattern::Struct {
+                    name: pname,
+                    fields,
+                })
+            }
+            Tok::Ident(pname) => Ok(MatchPattern::Bind(pname)),
+            other => {
+                self.error_span = self.last_span;
+                Err(format!("expected pattern in match, got {:?}", other))
+            }
+        }
+    }
+
+    /// Parse a `match <expr> { <pattern> [if <guard>] => <expr>, ... }` expression.
+    fn parse_match_expr(&mut self, token_span: Span) -> Result<Expr, String> {
+        // Prevent `x { ... }` from being parsed as a struct initializer.
+        self.condition_depth += 1;
+        let scrutinee_result = self.expr();
+        self.condition_depth -= 1;
+        let scrutinee = scrutinee_result?;
+
+        self.eat(&Tok::LBrace)?;
+        let mut arms: Vec<MatchArm> = Vec::new();
+
+        while *self.peek() != Tok::RBrace {
+            let pattern = self.parse_match_pattern()?;
+            let guard = if *self.peek() == Tok::If {
+                self.bump();
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.eat(&Tok::FatArrow)?;
+            let value = self.expr()?;
+            arms.push(MatchArm {
+                pattern,
+                guard,
+                value,
+            });
+            if *self.peek() != Tok::Comma {
+                break;
+            }
+            self.bump();
+        }
+
+        self.eat(&Tok::RBrace)?;
+        let end = self.last_span.unwrap_or(token_span).end;
+        Ok(located(
+            Expr::Match(Box::new(scrutinee), arms),
+            Span {
+                start: token_span.start,
+                end,
+            },
+        ))
+    }
+
     fn atom(&mut self) -> Result<Expr, String> {
         let token = self.bump();
         let token_span = self.last_span.unwrap_or_default();
@@ -1504,161 +1662,7 @@ impl Parser {
                     ));
                 }
                 if name == "match" {
-                    // Prevent `x { ... }` from being parsed as a struct initializer.
-                    self.condition_depth += 1;
-                    let scrutinee_result = self.expr();
-                    self.condition_depth -= 1;
-                    let scrutinee = scrutinee_result?;
-
-                    self.eat(&Tok::LBrace)?;
-                    let mut arms: Vec<MatchArm> = Vec::new();
-
-                    while *self.peek() != Tok::RBrace {
-                        let pattern = match self.bump() {
-                            Tok::Int(n) => MatchPattern::Int(n),
-                            Tok::True => MatchPattern::Bool(true),
-                            Tok::False => MatchPattern::Bool(false),
-                            Tok::Str(s) => MatchPattern::Str(s),
-                            Tok::Minus => match self.bump() {
-                                Tok::Int(n) => MatchPattern::Int(-n),
-                                other => {
-                                    self.error_span = self.last_span;
-                                    return Err(format!(
-                                        "expected integer after `-` in match pattern, got {:?}",
-                                        other
-                                    ));
-                                }
-                            },
-                            Tok::Ident(ref name) if name == "_" => MatchPattern::Wildcard,
-                            Tok::Ident(pname) if pname == "Ok" && *self.peek() == Tok::LParen => {
-                                self.bump();
-                                let bind = self.ident()?;
-                                self.eat(&Tok::RParen)?;
-                                MatchPattern::Ok(bind)
-                            }
-                            Tok::Ident(pname) if pname == "Err" && *self.peek() == Tok::LParen => {
-                                self.bump();
-                                let bind = self.ident()?;
-                                self.eat(&Tok::RParen)?;
-                                MatchPattern::Err(bind)
-                            }
-                            Tok::Ident(pname) => {
-                                if *self.peek() == Tok::ColonColon {
-                                    self.bump();
-                                    let variant = self.ident()?;
-                                    let mut bindings = Vec::new();
-                                    if *self.peek() == Tok::LParen {
-                                        self.bump();
-                                        if *self.peek() != Tok::RParen {
-                                            loop {
-                                                bindings.push(self.ident()?);
-                                                if *self.peek() == Tok::Comma {
-                                                    self.bump();
-                                                    if *self.peek() == Tok::RParen {
-                                                        break;
-                                                    }
-                                                } else {
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        self.eat(&Tok::RParen)?;
-                                    }
-                                    MatchPattern::Variant {
-                                        enum_name: Some(pname),
-                                        variant,
-                                        bindings,
-                                    }
-                                } else if *self.peek() == Tok::LParen {
-                                    self.bump();
-                                    let mut bindings = Vec::new();
-                                    if *self.peek() != Tok::RParen {
-                                        loop {
-                                            bindings.push(self.ident()?);
-                                            if *self.peek() == Tok::Comma {
-                                                self.bump();
-                                                if *self.peek() == Tok::RParen {
-                                                    break;
-                                                }
-                                            } else {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    self.eat(&Tok::RParen)?;
-                                    MatchPattern::Variant {
-                                        enum_name: None,
-                                        variant: pname,
-                                        bindings,
-                                    }
-                                } else if *self.peek() == Tok::LBrace {
-                                    self.bump();
-                                    let mut fields = Vec::new();
-                                    while *self.peek() != Tok::RBrace {
-                                        let f = self.ident()?;
-                                        let b = if *self.peek() == Tok::Colon {
-                                            self.bump();
-                                            self.ident()?
-                                        } else {
-                                            f.clone()
-                                        };
-                                        fields.push((f, b));
-                                        if *self.peek() == Tok::Comma {
-                                            self.bump();
-                                            if *self.peek() == Tok::RBrace {
-                                                break;
-                                            }
-                                        } else {
-                                            break;
-                                        }
-                                    }
-                                    self.eat(&Tok::RBrace)?;
-                                    MatchPattern::Struct {
-                                        name: pname,
-                                        fields,
-                                    }
-                                } else {
-                                    MatchPattern::Bind(pname)
-                                }
-                            }
-                            other => {
-                                self.error_span = self.last_span;
-                                return Err(format!("expected pattern in match, got {:?}", other));
-                            }
-                        };
-
-                        let guard = if *self.peek() == Tok::If {
-                            self.bump();
-                            Some(self.expr()?)
-                        } else {
-                            None
-                        };
-
-                        self.eat(&Tok::FatArrow)?;
-                        let value = self.expr()?;
-                        arms.push(MatchArm {
-                            pattern,
-                            guard,
-                            value,
-                        });
-
-                        if *self.peek() == Tok::Comma {
-                            self.bump();
-                        } else {
-                            break;
-                        }
-                    }
-
-                    self.eat(&Tok::RBrace)?;
-                    let end = self.last_span.unwrap_or(token_span).end;
-
-                    return Ok(located(
-                        Expr::Match(Box::new(scrutinee), arms),
-                        Span {
-                            start: token_span.start,
-                            end,
-                        },
-                    ));
+                    return self.parse_match_expr(token_span);
                 }
 
                 if *self.peek() == Tok::ColonColon {
@@ -1720,25 +1724,7 @@ impl Parser {
                                     },
                                 ));
                             }
-                            let mut args = Vec::new();
-                            if *self.peek() != Tok::RParen {
-                                loop {
-                                    args.push(CallArg {
-                                        name: None,
-                                        value: self.expr()?,
-                                        spread: false,
-                                    });
-                                    if *self.peek() == Tok::Comma {
-                                        self.bump();
-                                        if *self.peek() == Tok::RParen {
-                                            break;
-                                        }
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            }
-                            self.eat(&Tok::RParen)?;
+                            let args = self.parse_positional_call_args()?;
                             let end = self.last_span.unwrap_or(token_span).end;
                             return Ok(located(
                                 Expr::GenericCall(name, type_args, args),

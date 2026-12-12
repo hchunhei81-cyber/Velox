@@ -2579,23 +2579,21 @@ impl Checker {
                             );
                             if arm.guard.is_none() {
                                 has_catchall = true;
-                                if index + 1 != arms_len {
-                                    return Err(
-                                        "E0308: catch-all pattern must be the final match arm"
-                                            .into(),
-                                    );
-                                }
+                            }
+                            if arm.guard.is_none() && index + 1 != arms_len {
+                                return Err(
+                                    "E0308: catch-all pattern must be the final match arm".into()
+                                );
                             }
                         }
                         MatchPattern::Wildcard => {
                             if arm.guard.is_none() {
                                 has_catchall = true;
-                                if index + 1 != arms_len {
-                                    return Err(
-                                        "E0308: wildcard pattern must be the final match arm"
-                                            .into(),
-                                    );
-                                }
+                            }
+                            if arm.guard.is_none() && index + 1 != arms_len {
+                                return Err(
+                                    "E0308: wildcard pattern must be the final match arm".into()
+                                );
                             }
                         }
                     }

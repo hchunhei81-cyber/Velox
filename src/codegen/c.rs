@@ -2021,13 +2021,13 @@ static double velox_py_call_f64(const char *module_name,
                             variant, bindings, ..
                         } => {
                             if let Ty::Enum(ename) = &scrut_ty {
-                                if let Some(en) = self.enum_defs.get(ename) {
-                                    if let Some(vdef) =
-                                        en.variants.iter().find(|v| v.name == *variant)
-                                    {
-                                        for (b, ft) in bindings.iter().zip(vdef.fields.iter()) {
-                                            self.var_ty.insert(b.clone(), ft.clone());
-                                        }
+                                if let Some(vdef) = self
+                                    .enum_defs
+                                    .get(ename)
+                                    .and_then(|en| en.variants.iter().find(|v| v.name == *variant))
+                                {
+                                    for (b, ft) in bindings.iter().zip(vdef.fields.iter()) {
+                                        self.var_ty.insert(b.clone(), ft.clone());
                                     }
                                 }
                             }
