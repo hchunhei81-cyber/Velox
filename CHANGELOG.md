@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.1] - 2026-12-12
+
+### AI / Machine Learning Keywords & Tooling
+- **`tensor` & ML Builtins**: `tensor [mut] w = [0.1, 0.2];` (`[f64]`), plus dimension-checked vector/activation builtins: `tensor_sum`, `tensor_mean`, `tensor_dot`, `tensor_scale`, `tensor_add`, `tensor_sub`, `tensor_mul`, `tensor_relu`, `tensor_sigmoid`, `tensor_argmax`, `tensor_zeros`.
+- **`batch` Mini-batch Loop**: `batch chunk in dataset size 32 { ... }` for automatic slice iteration across all list types (supports `'label: batch` and validates `size > 0`).
+- **`cache fn` Memoization**: `cache fn embed(text: str) -> [f64]` / `cache fn dp(i: i64, j: i64) -> i64` supporting 1–2 parameters (`i64`, `f64`, `bool`, `str`) and any non-void return type.
+- **`bench` Monotonic Wall-clock Timer**: `bench "step" { ... }` using `CLOCK_MONOTONIC` for accurate OpenMP multi-threaded timing.
+- **`retry` Loop**: `retry N { ... }` with `break` / `continue` and optional loop labels (`'outer: retry`).
+- **`sh { ... }` Foreign Shell Block**: Executes raw inline shell commands (preserving `$VAR`, pipes, single quotes, multi-line scripts) via `fork()` + `execl("/bin/sh", "sh", "-c", ...)` + `waitpid()`.
+- **AI Agent CLI Flags**: `veloxc --check` (fast type & safety check without invoking Clang) and `veloxc --error-format=json` (structured JSON diagnostics).
+- **Release Automation**: Added `.github/workflows/release.yml` for 4-platform `veloxc` + `velox-lsp` prebuilt tarballs.
+
 ## [1.0.0-rc.1] - 2026-12-09
 
 ### Language & Compiler (50/50 Milestones + P1.5)

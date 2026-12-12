@@ -352,6 +352,44 @@ fn collect_symbols(source: &str, tokens: &[SpannedToken]) -> Vec<Symbol> {
                     }
                 }
             }
+            Tok::Tensor => {
+                let mut name_index = i + 1;
+                if tokens.get(name_index).map(|t| &t.kind) == Some(&Tok::Mut) {
+                    name_index += 1;
+                }
+                if let Some(name_token) = tokens.get(name_index) {
+                    if let Some(name) = token_name(name_token) {
+                        let (scope_start, scope_end) = enclosing_scope(i, tokens, &pairs);
+                        symbols.push(Symbol {
+                            name: name.to_string(),
+                            kind: 13,
+                            detail: "tensor: [f64]".into(),
+                            span: name_token.span,
+                            scope_start,
+                            scope_end,
+                            declared_at: name_token.span.start,
+                            owner: None,
+                        });
+                    }
+                }
+            }
+            Tok::Batch => {
+                if let Some(name_token) = tokens.get(i + 1) {
+                    if let Some(name) = token_name(name_token) {
+                        let (scope_start, scope_end) = enclosing_scope(i, tokens, &pairs);
+                        symbols.push(Symbol {
+                            name: name.to_string(),
+                            kind: 6,
+                            detail: "batch slice variable".into(),
+                            span: name_token.span,
+                            scope_start,
+                            scope_end,
+                            declared_at: name_token.span.start,
+                            owner: None,
+                        });
+                    }
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -531,7 +569,23 @@ fn completion(source: &str, offset: usize) -> Value {
         }));
     }
 
-    for builtin in ["print", "println", "write"] {
+    for builtin in [
+        "print",
+        "println",
+        "write",
+        "format",
+        "tensor_sum",
+        "tensor_mean",
+        "tensor_dot",
+        "tensor_scale",
+        "tensor_add",
+        "tensor_sub",
+        "tensor_mul",
+        "tensor_relu",
+        "tensor_sigmoid",
+        "tensor_argmax",
+        "tensor_zeros",
+    ] {
         if !items.iter().any(|v| v["label"] == builtin) {
             items.push(json!({
                 "label": builtin,
@@ -543,7 +597,9 @@ fn completion(source: &str, offset: usize) -> Value {
 
     for keyword in [
         "fn", "struct", "let", "mut", "return", "if", "else", "while", "for", "in", "true",
-        "false", "parallel", "pub", "export", "import",
+        "false", "parallel", "pub", "export", "import", "using", "bench", "retry", "batch", "cache",
+        "tensor", "python", "rust", "java", "sh", "unless", "until", "repeat", "guard", "defer",
+        "loop", "match", "switch", "enum", "trait", "impl", "type", "break", "continue",
     ] {
         if !items.iter().any(|item| item["label"] == keyword) {
             items.push(json!({
@@ -592,9 +648,15 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Unless
             | Tok::Until
             | Tok::Repeat
+            | Tok::Bench
+            | Tok::Retry
+            | Tok::Batch
+            | Tok::Cache
+            | Tok::Tensor
             | Tok::Python
             | Tok::Rust
             | Tok::Java
+            | Tok::Sh
             | Tok::Let
             | Tok::Mut
             | Tok::Return
@@ -689,6 +751,7 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::ColonColon
             | Tok::Label(_)
             | Tok::Dot
+            | Tok::ForeignCode(_)
             | Tok::Eof => None,
         };
 

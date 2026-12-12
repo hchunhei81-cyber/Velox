@@ -151,4 +151,17 @@ Built-in list methods:
 - `veloxc fmt <file.vx> [--check]`: Format Velox source files.
 - `veloxc doc <file.vx> [-o <out.md>]`: Generate Markdown API documentation.
 - `veloxc --explain <CODE>`: Explain compiler error codes (e.g., `E0308`).
+- `veloxc <file.vx> --check [--error-format=json]`: Fast type/safety check and structured JSON diagnostics for AI agents.
 - `velox-lsp`: Language Server Protocol binary for IDE autocomplete, hover, and diagnostics.
+
+---
+
+## AI / ML & Custom Keywords
+
+- **`tensor` & ML Operations**: `tensor [mut] w = [0.1, 0.2, -0.5];` declares a `[f64]` tensor. Built-in operations include `tensor_sum`, `tensor_mean`, `tensor_dot`, `tensor_scale`, `tensor_add`, `tensor_sub`, `tensor_mul`, `tensor_relu`, `tensor_sigmoid`, `tensor_argmax`, and `tensor_zeros(n)` (with runtime dimension checks on binary ops).
+- **`batch`**: `batch chunk in dataset size 32 { ... }` slices any list into mini-batches of size `N > 0`.
+- **`cache fn`**: `cache fn embed(text: str) -> [f64] { ... }` memoizes functions taking 1 or 2 `i64`/`f64`/`bool`/`str` parameters and returning any non-void type.
+- **`bench`**: `bench "forward" { ... }` measures monotonic wall-clock time (`CLOCK_MONOTONIC`) in milliseconds.
+- **`retry`**: `retry 3 { ... }` executes a block up to `N` attempts (`break;` exits early on success).
+- **`unless` / `until` / `repeat`**: Inverted `if` (`unless cond`), inverted `while` (`until cond`), and counted loop (`repeat N`).
+- **Foreign Blocks (`python {}`, `sh {}`, `rust {}`, `java {}`)**: `python { ... }` and `sh { ... }` execute raw multi-line Python 3 or `/bin/sh` blocks in isolated child processes and panic on non-zero exit codes.

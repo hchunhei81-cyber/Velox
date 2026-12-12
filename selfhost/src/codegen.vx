@@ -499,7 +499,8 @@ fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
                 result = str_concat(result, str_concat("else ",
                     cg_block(source, nodes, otherwise, params, body)));
             } else {
-                result = str_concat(result, cg_stmt(source, nodes, otherwise, params, body));
+                result = str_concat(result, str_concat("else ",
+                    cg_stmt(source, nodes, otherwise, params, body)));
             }
         }
         return result;

@@ -87,6 +87,13 @@ fn merge_extern_fn(functions: &mut Vec<FnDef>, candidate: FnDef) -> Result<(), S
     Ok(())
 }
 
+pub fn check(src_path: &str) -> Result<(), String> {
+    let mut visited = HashSet::new();
+    let mut active = HashSet::new();
+    let (vx_files, h_files) = collect_files(Path::new(src_path), &mut visited, &mut active)?;
+    check_and_emit_c(&vx_files, &h_files).map(|_| ())
+}
+
 pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     let output_path = Path::new(out);
 
@@ -112,7 +119,44 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
             .map_err(|e| format!("failed to remove previous output `{}`: {}", out, e))?;
     }
 
-    // 1. Parse .vx source files
+    let (prog, c) = check_and_emit_c(&vx_files, &h_files)?;
+
+    // 5. Generate C source and compile it
+    let cfile = format!("{}.c", out);
+    fs::write(&cfile, &c).map_err(|e| format!("cannot write {}: {}", cfile, e))?;
+
+    let openmp = has_openmp();
+    let mut cmd = Command::new("clang");
+    cmd.arg("-O2");
+    if !prog.python_imports.is_empty() {
+        add_python_link_flags(&mut cmd)?;
+    }
+    if openmp {
+        cmd.arg("-fopenmp");
+    } else {
+        cmd.arg("-Wno-unknown-pragmas");
+    }
+    for h in &h_files {
+        if h.file_name().is_some() {
+            if let Some(lib) = ffi::lib_for_header(h) {
+                cmd.arg(format!("-l{}", lib));
+            }
+        }
+    }
+    cmd.args(["-o", out, &cfile]);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to start clang: {}", e))?;
+    if !status.success() {
+        return Err(format!("clang compilation failed: {}", cfile));
+    }
+    Ok(())
+}
+
+fn check_and_emit_c(
+    vx_files: &[PathBuf],
+    h_files: &[PathBuf],
+) -> Result<(Program, String), String> {
     let mut vx_fns = Vec::new();
     let mut vx_structs: Vec<StructDef> = Vec::new();
     let mut vx_type_aliases: Vec<TypeAliasDef> = Vec::new();
@@ -121,7 +165,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     let mut vx_enums: Vec<EnumDef> = Vec::new();
     let mut python_imports = Vec::new();
     let mut first_src: Option<(String, String)> = None;
-    for f in &vx_files {
+    for f in vx_files {
         let raw = fs::read_to_string(f)
             .map_err(|e| format!("E0200: cannot read `{}`: {}", f.display(), e))?;
         let stripped = strip_using(&raw);
@@ -176,7 +220,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
 
     // 2. Extract FFI functions from .h headers
     let mut extern_fns: Vec<FnDef> = Vec::new();
-    for h in &h_files {
+    for h in h_files {
         let raw = ffi::extract_functions(h)?;
         for f in raw {
             merge_extern_fn(
@@ -186,6 +230,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
                     vis: Vis::Export,
                     origin: h.to_string_lossy().to_string(),
                     is_extern: true,
+                    cached: false,
                     type_params: Vec::new(),
                     params: f
                         .params
@@ -239,37 +284,7 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
         python_imports: prog.python_imports,
     };
     let c = crate::codegen::c::CEmitter::new().emit(&prog)?;
-
-    // 5. Generate C source and compile it
-    let cfile = format!("{}.c", out);
-    fs::write(&cfile, &c).map_err(|e| format!("cannot write {}: {}", cfile, e))?;
-
-    let openmp = has_openmp();
-    let mut cmd = Command::new("clang");
-    cmd.arg("-O2");
-    if !prog.python_imports.is_empty() {
-        add_python_link_flags(&mut cmd)?;
-    }
-    if openmp {
-        cmd.arg("-fopenmp");
-    } else {
-        cmd.arg("-Wno-unknown-pragmas");
-    }
-    for h in &h_files {
-        if h.file_name().is_some() {
-            if let Some(lib) = ffi::lib_for_header(h) {
-                cmd.arg(format!("-l{}", lib));
-            }
-        }
-    }
-    cmd.args(["-o", out, &cfile]);
-    let status = cmd
-        .status()
-        .map_err(|e| format!("failed to start clang: {}", e))?;
-    if !status.success() {
-        return Err(format!("clang compilation failed: {}", cfile));
-    }
-    Ok(())
+    Ok((prog, c))
 }
 
 /// --py mode: generate _<stem>.dylib and <stem>.py
@@ -345,6 +360,7 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
                     vis: Vis::Export,
                     origin: h.to_string_lossy().to_string(),
                     is_extern: true,
+                    cached: false,
                     type_params: Vec::new(),
                     params: f
                         .params
@@ -546,6 +562,7 @@ mod tests {
             vis: Vis::Export,
             origin: origin.into(),
             is_extern: true,
+            cached: false,
             type_params: Vec::new(),
             params: params
                 .iter()

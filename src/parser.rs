@@ -283,6 +283,13 @@ impl Parser {
                 continue;
             }
 
+            let pre_cached = if *self.peek() == Tok::Cache {
+                self.bump();
+                true
+            } else {
+                false
+            };
+
             let vis = match self.peek() {
                 Tok::Public => {
                     self.bump();
@@ -294,6 +301,11 @@ impl Parser {
                 }
                 _ => Vis::Private,
             };
+
+            if pre_cached && !matches!(self.peek(), Tok::Fn | Tok::Cache) {
+                self.error_span = Some(self.current_span());
+                return Err("E0103: `cache` modifier is only valid on functions".into());
+            }
 
             match self.peek() {
                 Tok::Struct => {
@@ -462,7 +474,11 @@ impl Parser {
                     });
                 }
                 _ => {
-                    fns.push(self.fn_def(vis)?);
+                    let mut f = self.fn_def(vis)?;
+                    if pre_cached {
+                        f.cached = true;
+                    }
+                    fns.push(f);
                 }
             }
         }
@@ -542,6 +558,7 @@ impl Parser {
             vis,
             origin: String::new(),
             is_extern: false,
+            cached: false,
             type_params,
             params,
             default_params,
@@ -551,6 +568,12 @@ impl Parser {
     }
 
     fn fn_def(&mut self, vis: Vis) -> Result<FnDef, String> {
+        let cached = if *self.peek() == Tok::Cache {
+            self.bump();
+            true
+        } else {
+            false
+        };
         self.eat(&Tok::Fn)?;
         let name = self.ident()?;
         let type_params = self.type_params_decl()?;
@@ -602,6 +625,7 @@ impl Parser {
             vis,
             origin: String::new(),
             is_extern: false,
+            cached,
             type_params,
             params,
             default_params,
@@ -761,7 +785,13 @@ impl Parser {
                 self.bump();
                 self.eat(&Tok::Colon)?;
                 match self.peek() {
-                    Tok::While | Tok::For | Tok::Parallel => {
+                    Tok::While
+                    | Tok::For
+                    | Tok::Parallel
+                    | Tok::Until
+                    | Tok::Repeat
+                    | Tok::Retry
+                    | Tok::Batch => {
                         let inner = self.stmt()?;
                         Ok(Stmt::Labeled(label, Box::new(inner)))
                     }
@@ -815,21 +845,78 @@ impl Parser {
                 let body = self.block()?;
                 Ok(Stmt::Repeat { count, body })
             }
-            Tok::Python | Tok::Rust | Tok::Java => {
+            Tok::Bench => {
+                self.bump();
+                let label = self.expr()?;
+                let body = self.block()?;
+                Ok(Stmt::Bench { label, body })
+            }
+            Tok::Retry => {
+                self.bump();
+                let count = self.expr()?;
+                let body = self.block()?;
+                Ok(Stmt::Retry { count, body })
+            }
+            Tok::Batch => {
+                self.bump();
+                let var = self.ident()?;
+                self.eat(&Tok::In)?;
+                let source = self.expr()?;
+                let kw = self.ident()?;
+                if kw != "size" {
+                    self.error_span = self.last_span;
+                    return Err(format!("E0103: expected `size`, got `{}`", kw));
+                }
+                let size = self.expr()?;
+                let body = self.block()?;
+                Ok(Stmt::Batch {
+                    var,
+                    source,
+                    size,
+                    body,
+                })
+            }
+            Tok::Tensor => {
+                self.bump();
+                let mutable = if *self.peek() == Tok::Mut {
+                    self.bump();
+                    true
+                } else {
+                    false
+                };
+                let name = self.ident()?;
+                self.eat(&Tok::Eq)?;
+                let values = self.expr()?;
+                self.eat(&Tok::Semi)?;
+                Ok(Stmt::TensorDecl {
+                    name,
+                    mutable,
+                    values,
+                })
+            }
+            Tok::Python | Tok::Rust | Tok::Java | Tok::Sh => {
                 let lang = match self.bump() {
                     Tok::Python => "python",
                     Tok::Rust => "rust",
                     Tok::Java => "java",
+                    Tok::Sh => "sh",
                     _ => unreachable!(),
                 }
                 .to_string();
                 self.eat(&Tok::LBrace)?;
+                if let Tok::ForeignCode(code) = self.peek().clone() {
+                    self.bump();
+                    self.eat(&Tok::RBrace)?;
+                    return Ok(Stmt::ForeignBlock { lang, code });
+                }
                 let mut depth = 1usize;
                 let mut parts: Vec<String> = Vec::new();
                 while depth > 0 {
                     let tok = self.bump();
                     match tok {
-                        Tok::Eof => return Err(format!("unterminated `{} {{ ... }}` block", lang)),
+                        Tok::Eof => {
+                            return Err(format!("E0101: unterminated `{} {{ ... }}` block", lang))
+                        }
                         Tok::LBrace => {
                             depth += 1;
                             parts.push("{".into());
@@ -1975,6 +2062,22 @@ fn tok_desc(t: &Tok) -> String {
         Tok::Arrow => "->".into(),
         Tok::FatArrow => "=>".into(),
         Tok::Eof => "EOF".into(),
+        Tok::Bench => "bench".into(),
+        Tok::Retry => "retry".into(),
+        Tok::Batch => "batch".into(),
+        Tok::Cache => "cache".into(),
+        Tok::Tensor => "tensor".into(),
+        Tok::Sh => "sh".into(),
+        Tok::Python => "python".into(),
+        Tok::Rust => "rust".into(),
+        Tok::Java => "java".into(),
+        Tok::Unless => "unless".into(),
+        Tok::Until => "until".into(),
+        Tok::Repeat => "repeat".into(),
+        Tok::Fn => "fn".into(),
+        Tok::Let => "let".into(),
+        Tok::Mut => "mut".into(),
+        Tok::In => "in".into(),
         Tok::Ident(s) => format!("identifier `{}`", s),
         other => format!("{:?}", other),
     }

@@ -88,8 +88,10 @@ pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
                 .iter()
                 .map(|p| format!("{}: {}", p.0, ty_name(&p.1)))
                 .collect();
+            let prefix = if f.cached { "cache fn" } else { "fn" };
             md.push_str(&format!(
-                "### `fn {}({}) -> {}`\n\n",
+                "### `{} {}({}) -> {}`\n\n",
+                prefix,
                 f.name,
                 ps.join(", "),
                 ty_name(&f.ret)

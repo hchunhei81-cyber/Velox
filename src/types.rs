@@ -636,6 +636,32 @@ impl Checker {
     }
 
     fn check_fn_body(&self, f: &mut FnDef) -> Result<(), String> {
+        if f.cached {
+            if f.name == "main" {
+                return Err("E0308: `cache` cannot be applied to `main`".into());
+            }
+            if f.ret == Ty::Void {
+                return Err(format!(
+                    "E0308: `cache fn {}` must return a non-void value",
+                    f.name
+                ));
+            }
+            if f.params.is_empty() || f.params.len() > 2 {
+                return Err(format!(
+                    "E0308: `cache fn {}` requires 1 or 2 parameters, got {}",
+                    f.name,
+                    f.params.len()
+                ));
+            }
+            for (pname, pty) in &f.params {
+                if !matches!(pty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
+                    return Err(format!(
+                        "E0308: `cache fn {}` parameter `{}` must have type i64, f64, bool, or str, got {:?}",
+                        f.name, pname, pty
+                    ));
+                }
+            }
+        }
         let mut env = HashMap::new();
         for (idx, (name, ty)) in f.params.iter().enumerate() {
             if *ty == Ty::Void {
@@ -838,6 +864,26 @@ impl Checker {
                 for st in body {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
                 }
+            }
+            Stmt::Repeat { count: e, body }
+            | Stmt::Bench { label: e, body }
+            | Stmt::Retry { count: e, body } => {
+                self.resolve_expr_types(e, alias_map, enum_names, tp_names)?;
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Batch {
+                source, size, body, ..
+            } => {
+                self.resolve_expr_types(source, alias_map, enum_names, tp_names)?;
+                self.resolve_expr_types(size, alias_map, enum_names, tp_names)?;
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::TensorDecl { values, .. } => {
+                self.resolve_expr_types(values, alias_map, enum_names, tp_names)?;
             }
             _ => {}
         }
@@ -1204,6 +1250,26 @@ impl Checker {
                     self.subst_stmt(st, map);
                 }
             }
+            Stmt::Repeat { count: e, body }
+            | Stmt::Bench { label: e, body }
+            | Stmt::Retry { count: e, body } => {
+                self.subst_expr(e, map);
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::Batch {
+                source, size, body, ..
+            } => {
+                self.subst_expr(source, map);
+                self.subst_expr(size, map);
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::TensorDecl { values, .. } => {
+                self.subst_expr(values, map);
+            }
             _ => {}
         }
     }
@@ -1452,6 +1518,7 @@ impl Checker {
                     && then_b.iter().any(Self::stmt_diverges)
                     && else_b.iter().any(Self::stmt_diverges)
             }
+            Stmt::Bench { body, .. } => body.iter().any(Self::stmt_diverges),
             _ => false,
         }
     }
@@ -1916,6 +1983,93 @@ impl Checker {
                     result?;
                     Ok(false)
                 }
+                Stmt::Until { cond, body } => {
+                    if self.check_expr_expected(cond, env, origin, Some(&Ty::Bool), ret)?
+                        != Ty::Bool
+                    {
+                        self.mark_error_span(expr_span(cond));
+                        return Err("E0308: condition must have type bool".into());
+                    }
+                    let mut child = env.clone();
+                    self.loop_depth.set(self.loop_depth.get() + 1);
+                    self.loop_stack.borrow_mut().push(LoopFrame {
+                        label: Some(label.clone()),
+                        is_loop_expr: false,
+                        break_ty: None,
+                    });
+                    let res = self.check_block(body, &mut child, ret, origin, parallel);
+                    self.loop_stack.borrow_mut().pop();
+                    self.loop_depth.set(self.loop_depth.get() - 1);
+                    res?;
+                    Ok(false)
+                }
+                Stmt::Repeat { count, body } | Stmt::Retry { count, body } => {
+                    if self.check_expr_expected(count, env, origin, Some(&Ty::I64), ret)? != Ty::I64
+                    {
+                        self.mark_error_span(expr_span(count));
+                        return Err("E0308: loop count must have type i64".into());
+                    }
+                    let mut child = env.clone();
+                    self.loop_depth.set(self.loop_depth.get() + 1);
+                    self.loop_stack.borrow_mut().push(LoopFrame {
+                        label: Some(label.clone()),
+                        is_loop_expr: false,
+                        break_ty: None,
+                    });
+                    let res = self.check_block(body, &mut child, ret, origin, parallel);
+                    self.loop_stack.borrow_mut().pop();
+                    self.loop_depth.set(self.loop_depth.get() - 1);
+                    res?;
+                    Ok(false)
+                }
+                Stmt::Batch {
+                    var,
+                    source,
+                    size,
+                    body,
+                } => {
+                    let src_ty = self.check_expr(source, env, origin)?;
+                    let elem_ty = match src_ty {
+                        Ty::List(elem) => elem,
+                        other => {
+                            self.mark_error_span(expr_span(source));
+                            return Err(format!(
+                                "E0308: `batch` source must be a list, got {:?}",
+                                other
+                            ));
+                        }
+                    };
+                    if self.check_expr_expected(size, env, origin, Some(&Ty::I64), ret)? != Ty::I64
+                    {
+                        self.mark_error_span(expr_span(size));
+                        return Err("E0308: `batch` size must have type i64".into());
+                    }
+                    if matches!(strip_located(size), Expr::Int(n) if *n <= 0)
+                        || matches!(strip_located(size), Expr::Neg(inner) if matches!(strip_located(inner), Expr::Int(n) if *n >= 0))
+                    {
+                        self.mark_error_span(expr_span(size));
+                        return Err("E0308: `batch` size must be > 0".into());
+                    }
+                    let mut child = env.clone();
+                    child.insert(
+                        var.clone(),
+                        VarInfo {
+                            ty: Ty::List(elem_ty),
+                            mutable: false,
+                        },
+                    );
+                    self.loop_depth.set(self.loop_depth.get() + 1);
+                    self.loop_stack.borrow_mut().push(LoopFrame {
+                        label: Some(label.clone()),
+                        is_loop_expr: false,
+                        break_ty: None,
+                    });
+                    let res = self.check_block(body, &mut child, ret, origin, parallel);
+                    self.loop_stack.borrow_mut().pop();
+                    self.loop_depth.set(self.loop_depth.get() - 1);
+                    res?;
+                    Ok(false)
+                }
                 _ => self.check_stmt(inner, env, ret, origin, parallel),
             },
             Stmt::Defer(stmts) => {
@@ -1933,9 +2087,7 @@ impl Checker {
                     return Err("E0308: condition must have type bool".into());
                 }
                 let mut child = env.clone();
-                for st in body {
-                    self.check_stmt(st, &mut child, ret, origin, false)?;
-                }
+                self.check_block(body, &mut child, ret, origin, parallel)?;
                 Ok(false)
             }
             Stmt::Until { cond, body } => {
@@ -1950,11 +2102,10 @@ impl Checker {
                     is_loop_expr: false,
                     break_ty: None,
                 });
-                for st in body {
-                    self.check_stmt(st, &mut child, ret, origin, false)?;
-                }
+                let res = self.check_block(body, &mut child, ret, origin, parallel);
                 self.loop_stack.borrow_mut().pop();
                 self.loop_depth.set(self.loop_depth.get() - 1);
+                res?;
                 Ok(false)
             }
             Stmt::Repeat { count, body } => {
@@ -1969,11 +2120,106 @@ impl Checker {
                     is_loop_expr: false,
                     break_ty: None,
                 });
-                for st in body {
-                    self.check_stmt(st, &mut child, ret, origin, false)?;
-                }
+                let res = self.check_block(body, &mut child, ret, origin, parallel);
                 self.loop_stack.borrow_mut().pop();
                 self.loop_depth.set(self.loop_depth.get() - 1);
+                res?;
+                Ok(false)
+            }
+            Stmt::Bench { label, body } => {
+                if self.check_expr_expected(label, env, origin, Some(&Ty::Str), ret)? != Ty::Str {
+                    self.mark_error_span(expr_span(label));
+                    return Err("E0308: `bench` label must have type str".into());
+                }
+                let mut child = env.clone();
+                self.check_block(body, &mut child, ret, origin, parallel)
+            }
+            Stmt::Retry { count, body } => {
+                if self.check_expr_expected(count, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
+                    self.mark_error_span(expr_span(count));
+                    return Err("E0308: `retry` count must have type i64".into());
+                }
+                let mut child = env.clone();
+                self.loop_depth.set(self.loop_depth.get() + 1);
+                self.loop_stack.borrow_mut().push(LoopFrame {
+                    label: None,
+                    is_loop_expr: false,
+                    break_ty: None,
+                });
+                let res = self.check_block(body, &mut child, ret, origin, parallel);
+                self.loop_stack.borrow_mut().pop();
+                self.loop_depth.set(self.loop_depth.get() - 1);
+                res?;
+                Ok(false)
+            }
+            Stmt::Batch {
+                var,
+                source,
+                size,
+                body,
+            } => {
+                let src_ty = self.check_expr(source, env, origin)?;
+                let elem_ty = match src_ty {
+                    Ty::List(elem) => elem,
+                    other => {
+                        self.mark_error_span(expr_span(source));
+                        return Err(format!(
+                            "E0308: `batch` source must be a list, got {:?}",
+                            other
+                        ));
+                    }
+                };
+                if self.check_expr_expected(size, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
+                    self.mark_error_span(expr_span(size));
+                    return Err("E0308: `batch` size must have type i64".into());
+                }
+                if matches!(strip_located(size), Expr::Int(n) if *n <= 0)
+                    || matches!(strip_located(size), Expr::Neg(inner) if matches!(strip_located(inner), Expr::Int(n) if *n >= 0))
+                {
+                    self.mark_error_span(expr_span(size));
+                    return Err("E0308: `batch` size must be > 0".into());
+                }
+                let mut child = env.clone();
+                child.insert(
+                    var.clone(),
+                    VarInfo {
+                        ty: Ty::List(elem_ty),
+                        mutable: false,
+                    },
+                );
+                self.loop_depth.set(self.loop_depth.get() + 1);
+                self.loop_stack.borrow_mut().push(LoopFrame {
+                    label: None,
+                    is_loop_expr: false,
+                    break_ty: None,
+                });
+                let res = self.check_block(body, &mut child, ret, origin, parallel);
+                self.loop_stack.borrow_mut().pop();
+                self.loop_depth.set(self.loop_depth.get() - 1);
+                res?;
+                Ok(false)
+            }
+            Stmt::TensorDecl {
+                name,
+                mutable,
+                values,
+            } => {
+                let f64_list = Ty::List(Box::new(Ty::F64));
+                let val_ty = self.check_expr_expected(values, env, origin, Some(&f64_list), ret)?;
+                if val_ty != f64_list {
+                    self.mark_error_span(expr_span(values));
+                    return Err(format!(
+                        "E0308: `tensor` initializer must have type [f64], got {:?}",
+                        val_ty
+                    ));
+                }
+                env.insert(
+                    name.clone(),
+                    VarInfo {
+                        ty: f64_list,
+                        mutable: *mutable,
+                    },
+                );
                 Ok(false)
             }
             Stmt::ForeignBlock { .. } => Ok(false),
@@ -3430,6 +3676,186 @@ impl Checker {
                         return Err("E0308: `panic` message must have type str".into());
                     }
                     return Ok(Ty::Void);
+                }
+                // AI/ML Tensor builtins
+                if matches!(n.as_str(), "tensor_sum" | "tensor_mean") {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(format!(
+                            "E0402: `{}` expects 1 positional [f64] argument",
+                            n
+                        ));
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    let at = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&f64_list),
+                        fn_ret,
+                    )?;
+                    if at != f64_list {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `{}` expects [f64], got {:?}", n, at));
+                    }
+                    return Ok(Ty::F64);
+                }
+                if n == "tensor_dot" {
+                    if args.len() != 2
+                        || args[0].name.is_some()
+                        || args[1].name.is_some()
+                        || args[0].spread
+                        || args[1].spread
+                    {
+                        return Err(
+                            "E0402: `tensor_dot` expects 2 positional [f64] arguments".into()
+                        );
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    for arg in args.iter_mut() {
+                        let at = self.check_expr_expected(
+                            &mut arg.value,
+                            env,
+                            origin,
+                            Some(&f64_list),
+                            fn_ret,
+                        )?;
+                        if at != f64_list {
+                            self.mark_error_span(expr_span(&arg.value));
+                            return Err(format!("E0308: `tensor_dot` expects [f64], got {:?}", at));
+                        }
+                    }
+                    return Ok(Ty::F64);
+                }
+                if n == "tensor_scale" {
+                    if args.len() != 2
+                        || args[0].name.is_some()
+                        || args[1].name.is_some()
+                        || args[0].spread
+                        || args[1].spread
+                    {
+                        return Err("E0402: `tensor_scale` expects ([f64], f64)".into());
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    let at0 = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&f64_list),
+                        fn_ret,
+                    )?;
+                    if at0 != f64_list {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!(
+                            "E0308: `tensor_scale` expects [f64], got {:?}",
+                            at0
+                        ));
+                    }
+                    let at1 = self.check_expr_expected(
+                        &mut args[1].value,
+                        env,
+                        origin,
+                        Some(&Ty::F64),
+                        fn_ret,
+                    )?;
+                    if at1 != Ty::F64 {
+                        self.mark_error_span(expr_span(&args[1].value));
+                        return Err(format!(
+                            "E0308: `tensor_scale` factor expects f64, got {:?}",
+                            at1
+                        ));
+                    }
+                    return Ok(f64_list);
+                }
+                if matches!(n.as_str(), "tensor_add" | "tensor_sub" | "tensor_mul") {
+                    if args.len() != 2
+                        || args[0].name.is_some()
+                        || args[1].name.is_some()
+                        || args[0].spread
+                        || args[1].spread
+                    {
+                        return Err(format!(
+                            "E0402: `{}` expects 2 positional [f64] arguments",
+                            n
+                        ));
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    for arg in args.iter_mut() {
+                        let at = self.check_expr_expected(
+                            &mut arg.value,
+                            env,
+                            origin,
+                            Some(&f64_list),
+                            fn_ret,
+                        )?;
+                        if at != f64_list {
+                            self.mark_error_span(expr_span(&arg.value));
+                            return Err(format!("E0308: `{}` expects [f64], got {:?}", n, at));
+                        }
+                    }
+                    return Ok(f64_list);
+                }
+                if matches!(n.as_str(), "tensor_relu" | "tensor_sigmoid") {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(format!(
+                            "E0402: `{}` expects 1 positional [f64] argument",
+                            n
+                        ));
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    let at = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&f64_list),
+                        fn_ret,
+                    )?;
+                    if at != f64_list {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `{}` expects [f64], got {:?}", n, at));
+                    }
+                    return Ok(f64_list);
+                }
+                if n == "tensor_argmax" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(
+                            "E0402: `tensor_argmax` expects 1 positional [f64] argument".into()
+                        );
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    let at = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&f64_list),
+                        fn_ret,
+                    )?;
+                    if at != f64_list {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!(
+                            "E0308: `tensor_argmax` expects [f64], got {:?}",
+                            at
+                        ));
+                    }
+                    return Ok(Ty::I64);
+                }
+                if n == "tensor_zeros" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(
+                            "E0402: `tensor_zeros` expects 1 positional i64 argument".into()
+                        );
+                    }
+                    let at = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::I64),
+                        fn_ret,
+                    )?;
+                    if at != Ty::I64 {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `tensor_zeros` expects i64, got {:?}", at));
+                    }
+                    return Ok(Ty::List(Box::new(Ty::F64)));
                 }
                 // Project 41: Math Library
                 if matches!(

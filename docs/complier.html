@@ -43,11 +43,11 @@
       <select id="optimization" aria-label="Optimization"><option value="-O0">Debug · -O0</option><option value="-O2">Optimize · -O2</option><option value="-O3">Aggressive · -O3</option></select>
       <div class="spacer"></div>
       <button class="toolbtn" id="formatTop">Format</button>
-      <button class="toolbtn" id="astBtn">AST</button>
-      <button class="toolbtn" id="cBtn">C Backend</button>
-      <button id="buildBtn">Build</button>
+      <button class="toolbtn" id="astBtn" disabled>AST</button>
+      <button class="toolbtn" id="cBtn" disabled>C Backend</button>
+      <button id="buildBtn" disabled>Build</button>
       <button id="stopBtn" disabled>■ Stop</button>
-      <button class="primary" id="runBtn">▶ Run</button>
+      <button class="primary" id="runBtn" disabled>▶ Run</button>
     </div>
     <div class="editorwrap"><div id="editor" class="editor"></div></div>
     <div class="editorfoot"><span id="cursorPos">Ln 1, Col 1</span><span id="editorLang">Velox</span><span>UTF-8</span><span>Spaces: 4</span><span class="spacer"></span><span>Monaco Editor</span></div>
@@ -58,7 +58,7 @@
       <section class="iosection stdin-section"><div class="iohead"><span>STDIN</span><span class="muted">Program input</span></div><textarea id="stdin" spellcheck="false" placeholder="Enter input for stdin here..."></textarea></section>
       <section class="iosection"><div class="iohead"><span>STDOUT</span><button id="clearOut">Clear</button></div><div id="stdout" class="console out">Ready. Press Run to execute your program.</div></section>
       <section class="iosection"><div class="iohead"><span>STDERR</span></div><div id="stderr" class="console err"></div></section>
-      <div class="bottom"><button class="primary" id="runBottom">▶ Run code</button><span class="hint">VELOX · 5s LIMIT · SANDBOX API</span></div>
+      <div class="bottom"><button class="primary" id="runBottom" disabled>▶ Run code</button><span class="hint">VELOX · 5s LIMIT · SANDBOX API</span></div>
     </div>
     <div id="terminalPanel" style="display:none">
       <div class="iohead"><span>PTY TERMINAL</span><span class="muted">WebSocket required</span></div>
@@ -79,7 +79,7 @@
 <div class="modalback" id="securityModal"><div class="modal"><h3>Execution security boundary</h3>
 <p>This page is an editor/client shell. <b>It does not execute untrusted code locally and cannot provide container isolation by itself.</b> Production execution must happen on a separately secured Linux worker.</p>
 <ul><li>One ephemeral container or microVM per run; non-root user, read-only root filesystem, isolated temporary workspace.</li><li>gVisor / Firecracker / Kata for stronger isolation; network disabled by default.</li><li>Seccomp + namespaces + cgroups: CPU, memory, PID and file-size limits.</li><li>Hard wall-clock timeout (3–5 seconds), kill the entire cgroup/container, then destroy it.</li><li>API gateway rate limits per IP/user; authenticate requests and cap source size/output bytes.</li><li>Never mount host Docker socket, secrets, or production filesystem into the worker.</li></ul>
-<p>Configure <code>POST /api/run</code>, <code>POST /api/format</code>, and optional <code>WS /ws/terminal</code>. A browser-only HTML file cannot safely implement Docker, seccomp, cgroups, PTY or server-side rate limiting.</p>
+<p>Configure <code>GET /api/health</code>, <code>POST /api/run</code>, <code>POST /api/build</code>, <code>POST /api/ast</code>, and <code>POST /api/emit-c</code> to enable backend features. Set <code>window.VELOX_API_BASE</code> before this page's script to use a separate API origin. Formatting runs locally in the browser. A browser-only HTML file cannot safely implement Docker, seccomp, cgroups, PTY or server-side rate limiting.</p>
 <button id="closeSecurity" class="primary">Got it</button></div></div>
 <div class="modalback" id="settingsModal"><div class="modal">
 <h3>Velox Studio settings</h3>
@@ -98,18 +98,24 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.52.2/min/vs/loader.min.js"></script>
 <script>
 (() => {
-  const API_BASE = ""; // Backend endpoints are intentionally server-side.
+  const API_BASE = window.VELOX_API_BASE || "";
   const STORAGE_KEY = "velox-studio-workspace-v1";
   const DEFAULT_FILES = {
     "main.vx": `fn main() {\n    let mut total: i64 = 0;\n    for i in 0..10 {\n        total = total + i;\n    }\n    println(total);\n}\n`,
     "README.md": "# Velox Project\n\nVelox-only workspace. Edit `.vx` files and build with the Velox compiler.\n"
   };
-  let files = {...DEFAULT_FILES}, activeFile = "main.vx", editor = null, monacoReady = false;
+  let files = {...DEFAULT_FILES}, activeFile = "main.vx", editor = null, monacoReady = false, backendAvailable = false;
   let activeController = null, lastBuild = null, currentCompilerView = "AST";
   const $ = id => document.getElementById(id);
   const stdout = (s, cls="out") => { $("stdout").textContent=s||""; $("stdout").className="console "+cls; };
   const stderr = s => $("stderr").textContent=s||"";
   const isCode = name => name.endsWith(".vx");
+  function setBackendAvailable(available,status){
+    backendAvailable=available;
+    ["runBtn","runBottom","buildBtn","astBtn","cBtn"].forEach(id=>$(id).disabled=!available);
+    $("backendStatus").textContent=status;
+    $("backendStatus").classList.toggle("ready",available);
+  }
   function syncFile(){if(editor && isCode(activeFile)) files[activeFile]=editor.getValue();}
   function saveWorkspace(){
     if(!$("autosaveToggle") || $("autosaveToggle").checked){
@@ -170,14 +176,31 @@
     monaco.editor.setModelMarkers(editor.getModel(),"velox",markers);
     $("diagnostics").textContent=markers.length?markers.map(m=>`Line ${m.startLineNumber}:${m.startColumn} — ${m.message}`).join("\\n"):"No diagnostics.";
   }
+  function formatVeloxSource(source){
+    let output="",indent=0;
+    for(const rawLine of source.split(/\r\n|\n|\r/)){
+      const line=rawLine.trim();
+      if(!line){
+        if(output&&!output.endsWith("\n\n"))output+="\n";
+        continue;
+      }
+      if(line.startsWith("}")&&indent>0)indent--;
+      output+="    ".repeat(indent)+line+"\n";
+      if(line.endsWith("{")&&!line.startsWith("//"))indent++;
+    }
+    while(output.endsWith("\n\n"))output=output.slice(0,-1);
+    if(output&&!output.endsWith("\n"))output+="\n";
+    return output;
+  }
   async function requestJSON(path,body,signal){
     const r=await fetch(API_BASE+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal});
     const d=await r.json().catch(()=>({}));
-    if(!r.ok)throw new Error(d.error||`HTTP ${r.status}`);return d;
+    if(!r.ok){const error=new Error(d.error||`HTTP ${r.status}`);error.status=r.status;throw error;}return d;
   }
   function sourcePayload(){syncFile();return {language:"velox",files,entry:activeFile,source:files[activeFile],optimization:$("optimization").value,timeout_ms:5000};}
   async function runAction(kind){
     if(!isCode(activeFile)){stdout("Select a .vx source file first.","err");return;}
+    if(!backendAvailable){stdout("Velox execution backend is not configured.","err");stderr("Connect a trusted backend that provides /api/health and the required POST endpoint. Do not execute submitted code in the web server process.");return;}
     if(activeController)activeController.abort();
     activeController=new AbortController();const signal=activeController.signal;
     $("runBtn").disabled=true;$("buildBtn").disabled=true;$("stopBtn").disabled=false;
@@ -191,15 +214,18 @@
       if(data.artifact_id)$("saveStatus").textContent="● BUILD READY";
     }catch(e){
       if(e.name==="AbortError"){stdout("Run stopped by user.","muted");}
-      else{stdout("Velox backend unavailable.","err");stderr(`${e.message}\\n\\nThis is the IDE frontend. Connect a trusted Velox backend at ${kind==="build"?"/api/build":"/api/run"}. Never execute submitted source in the web server process.`);}
-    }finally{activeController=null;$("runBtn").disabled=false;$("buildBtn").disabled=false;$("stopBtn").disabled=true;}
+      else{
+        const status=e.status===404||e.status===405?"● BACKEND API NOT CONFIGURED":"● BACKEND OFFLINE";
+        setBackendAvailable(false,status);
+        stdout("Velox backend unavailable.","err");
+        stderr(`${e.message}\n\nThis frontend needs a trusted backend at ${kind==="build"?"/api/build":"/api/run"}. Configure window.VELOX_API_BASE if the API is hosted elsewhere. Never execute submitted source in the web server process.`);
+      }
+    }finally{activeController=null;$("runBtn").disabled=!backendAvailable;$("buildBtn").disabled=!backendAvailable;$("stopBtn").disabled=true;}
   }
   async function formatCode(){
     if(!isCode(activeFile))return;syncFile();
-    try{const d=await requestJSON("/api/format",{language:"velox",file:activeFile,code:files[activeFile]});
-      if(typeof d.code!=="string")throw new Error("Invalid formatter response");
-      files[activeFile]=d.code;if(editor)editor.setValue(d.code);saveWorkspace();stdout("Velox formatting complete.","ok");
-    }catch(e){stdout("Velox formatter backend unavailable: "+e.message,"err");}
+    const formatted=formatVeloxSource(files[activeFile]);
+    files[activeFile]=formatted;if(editor)editor.setValue(formatted);saveWorkspace();stdout("Velox formatting complete (local).","ok");
   }
   async function inspectCompiler(view){
     syncFile();currentCompilerView=view;setTab("compiler");$("compilerTitle").textContent=`COMPILER INSPECTOR · ${view}`;
@@ -207,7 +233,10 @@
     try{const d=await requestJSON(view==="AST"?"/api/ast":"/api/emit-c",sourcePayload());
       const value=view==="AST"?(d.ast??d.output):(d.c_source??d.code??d.output);
       $("compilerData").textContent=typeof value==="string"?value:JSON.stringify(value,null,2);
-    }catch(e){$("compilerData").textContent=`${view} endpoint unavailable: ${e.message}\\n\\nExpected backend endpoint: ${view==="AST"?"/api/ast":"/api/emit-c"}`;}
+    }catch(e){
+      if(e.status===404||e.status===405)setBackendAvailable(false,"● BACKEND API NOT CONFIGURED");
+      $("compilerData").textContent=`${view} endpoint unavailable: ${e.message}\n\nExpected backend endpoint: ${view==="AST"?"/api/ast":"/api/emit-c"}`;
+    }
   }
   function importFiles(fileList){
     [...fileList].forEach(file=>{
@@ -255,31 +284,76 @@
   });
   $("sendTerminal").onclick=()=>{$("terminal").textContent="PTY WebSocket backend is not connected. Configure /ws/terminal to enable interactive stdin.";};
   async function checkBackend(){
-    try{const r=await fetch(API_BASE+"/api/health",{cache:"no-store"});if(!r.ok)throw 0;
-      $("backendStatus").textContent="● BACKEND ONLINE";$("backendStatus").classList.add("ready");}
-    catch{$("backendStatus").textContent="● BACKEND OFFLINE";$("backendStatus").classList.remove("ready");}
+    try{
+      const r=await fetch(API_BASE+"/api/health",{cache:"no-store"});
+      if(r.ok){setBackendAvailable(true,"● BACKEND ONLINE");}
+      else{
+        const missing=r.status===404||r.status===405;
+        setBackendAvailable(false,missing?"● BACKEND NOT CONFIGURED":"● BACKEND OFFLINE");
+        stdout(missing?"Velox backend is not configured for this site.":"Velox backend is offline.","muted");
+        stderr("Run, Build, AST, and C Backend require a trusted API service. Configure window.VELOX_API_BASE or deploy the backend routes; source formatting works locally.");
+      }
+    }catch{
+      setBackendAvailable(false,"● BACKEND OFFLINE");
+      stdout("Velox backend is offline.","muted");
+      stderr("Run, Build, AST, and C Backend require a trusted API service. Configure window.VELOX_API_BASE or deploy the backend routes; source formatting works locally.");
+    }
   }
   loadWorkspace();if(!(activeFile in files))activeFile=Object.keys(files)[0]||"main.vx";renderTree();
   if(window.require){
     require.config({paths:{vs:"https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.52.2/min/vs"}});
     require(["vs/editor/editor.main"],()=>{
       monacoReady=true;monaco.languages.register({id:"velox"});
+      monaco.languages.setLanguageConfiguration("velox",{
+        brackets:[["{","}"],["[","]"],["(",")"]],
+        autoClosingPairs:[
+          {open:"{",close:"}"},
+          {open:"[",close:"]"},
+          {open:"(",close:")"},
+          {open:'"',close:'"',notIn:["string","comment"]}
+        ],
+        surroundingPairs:[
+          {open:"{",close:"}"},
+          {open:"[",close:"]"},
+          {open:"(",close:")"},
+          {open:'"',close:'"'}
+        ]
+      });
       monaco.languages.setMonarchTokensProvider("velox",{tokenizer:{root:[
-        [/\b(fn|let|mut|if|else|while|for|parallel|return|struct|pub|use|true|false|match|enum|impl|trait|async|await|break|continue)\b/,"keyword"],
-        [/\b(i8|i16|i32|i64|i128|u8|u16|u32|u64|f32|f64|bool|str|void)\b/,"type"],
-        [/\b(print|println|len|assert|panic)\b/,"predefined"],
+        [/\b(fn|struct|type|trait|impl|enum|loop|defer|guard|unless|until|repeat|bench|retry|batch|cache|tensor|python|rust|java|sh|let|mut|return|break|continue|if|else|while|for|in|true|false|parallel|pub|export|using|import|match|switch)\b/,"keyword"],
+        [/\b(i64|f64|bool|str|void)\b/,"type"],
+        [/\b(print|println|write|len|assert|panic)\b/,"predefined"],
         [/\/\/.*$/,"comment"],[/#.*$/,"comment"],[/"([^"\\]|\\.)*"/,"string"],
         [/\b\d+(\.\d+)?\b/,"number"],[/[a-zA-Z_]\w*/,"identifier"],[/[{}()[\]]/,"@brackets"],[/[=+\-*\/<>!%&|]+/,"operator"]
       ]}});
       monaco.languages.registerCompletionItemProvider("velox",{provideCompletionItems:()=>({suggestions:[
         {label:"fn",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"fn ${1:main}() {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
-        {label:"println",kind:monaco.languages.CompletionItemKind.Function,insertText:"println(${1:value});",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
-        {label:"parallel for",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"parallel for ${1:i} in ${2:0}..${3:10} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"struct",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"struct ${1:Name} {\\n    ${2:value}: ${3:i64},\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"let",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"let ${1:name}: ${2:i64} = ${3:0};",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
         {label:"let mut",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"let mut ${1:name}: ${2:i64} = ${3:0};",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
-        {label:"struct",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"struct ${1:Name} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet}
+        {label:"if",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"if ${1:condition} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"while",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"while ${1:condition} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"for",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"for ${1:i} in ${2:0}..${3:10} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"parallel for",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"parallel for ${1:i} in ${2:0}..${3:10} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"enum",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"enum ${1:Name} {\\n    ${2:Variant},\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"trait",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"trait ${1:Name} {\\n    fn ${2:method}(${3:self});\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"impl",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"impl ${1:Trait} for ${2:Type} {\\n    $0\\n}",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"using",kind:monaco.languages.CompletionItemKind.Keyword,insertText:'using "${1:path.vx}";',insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"import",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"import ${1:module};",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"pub",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"pub ",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"export",kind:monaco.languages.CompletionItemKind.Keyword,insertText:"export ",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"print",kind:monaco.languages.CompletionItemKind.Function,insertText:"print(${1:value});",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"println",kind:monaco.languages.CompletionItemKind.Function,insertText:"println(${1:value});",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"write",kind:monaco.languages.CompletionItemKind.Function,insertText:"write(${1:value});",insertTextRules:monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet},
+        {label:"i64",kind:monaco.languages.CompletionItemKind.TypeParameter,insertText:"i64"},
+        {label:"f64",kind:monaco.languages.CompletionItemKind.TypeParameter,insertText:"f64"},
+        {label:"bool",kind:monaco.languages.CompletionItemKind.TypeParameter,insertText:"bool"},
+        {label:"str",kind:monaco.languages.CompletionItemKind.TypeParameter,insertText:"str"},
+        {label:"void",kind:monaco.languages.CompletionItemKind.TypeParameter,insertText:"void"}
       ]})});
       editor=monaco.editor.create($("editor"),{value:isCode(activeFile)?files[activeFile]:"// Select a .vx source file to edit.",language:"velox",theme:"vs-dark",automaticLayout:true,
         fontFamily:"DM Mono",fontSize:13,lineHeight:22,minimap:{enabled:true},wordWrap:"on",tabSize:4,insertSpaces:true,
+        autoClosingBrackets:"always",autoClosingQuotes:"languageDefined",
         scrollBeyondLastLine:false,renderWhitespace:"selection",bracketPairColorization:{enabled:true},guides:{bracketPairs:true},
         quickSuggestions:true,suggestOnTriggerCharacters:true,multiCursorModifier:"alt",matchBrackets:"always",
         readOnly:!isCode(activeFile),padding:{top:14,bottom:14}});
@@ -290,6 +364,19 @@
   }else{
     const ta=document.createElement("textarea");ta.className="editor-fallback";ta.value=files[activeFile]||"";$("editor").append(ta);
     ta.oninput=()=>{files[activeFile]=ta.value;saveWorkspace();};
+    ta.addEventListener("keydown",e=>{
+      const pairs={"(":")","{":"}","[":"]"};
+      const close=pairs[e.key],start=ta.selectionStart,end=ta.selectionEnd;
+      if(close){
+        e.preventDefault();
+        ta.value=ta.value.slice(0,start)+e.key+ta.value.slice(start,end)+close+ta.value.slice(end);
+        ta.setSelectionRange(start+1,end+1);
+        ta.dispatchEvent(new Event("input",{bubbles:true}));
+      }else if([")","}","]"].includes(e.key)&&start===end&&ta.value[start]===e.key){
+        e.preventDefault();
+        ta.setSelectionRange(start+1,start+1);
+      }
+    });
   }
   checkBackend();renderCommands();
 })();

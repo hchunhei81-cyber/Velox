@@ -51,6 +51,11 @@ Alternatively, use **Extensions: Install from VSIX...** after packaging the exte
 | `pfor` | Parallel for loop |
 | `pr` / `pln` | Print |
 | `pyimport` / `pycall` | Python module import and call |
+| `type` / `enum` / `trait` / `impl` | Type declarations |
+| `loop` / `break` / `continue` | Loop control |
+| `using` / `import` | Module and source imports |
+| `pub` / `export` | Module visibility |
+| `guard` / `retry` / `cache` | Advanced keyword templates |
 
 ## Current limitations
 

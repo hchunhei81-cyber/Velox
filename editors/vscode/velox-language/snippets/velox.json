@@ -166,5 +166,120 @@
       "py.${1:math}.${2:sqrt}(${3:144.0})"
     ],
     "description": "Call a function from an imported Python module"
+  },
+  "Type Alias": {
+    "prefix": "type",
+    "body": [
+      "type ${1:Name} = ${2:i64};"
+    ],
+    "description": "Create a type alias"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:Variant},",
+      "}"
+    ],
+    "description": "Create an enum"
+  },
+  "Trait": {
+    "prefix": "trait",
+    "body": [
+      "trait ${1:Name} {",
+      "    fn ${2:method}(${3:self});",
+      "}"
+    ],
+    "description": "Create a trait"
+  },
+  "Implementation": {
+    "prefix": "impl",
+    "body": [
+      "impl ${1:Trait} for ${2:Type} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Implement a trait for a type"
+  },
+  "Loop": {
+    "prefix": "loop",
+    "body": [
+      "loop {",
+      "    ${1:// break when done}",
+      "    break;",
+      "}"
+    ],
+    "description": "Create an unconditional loop"
+  },
+  "Break": {
+    "prefix": "break",
+    "body": [
+      "break;"
+    ],
+    "description": "Exit a loop"
+  },
+  "Continue": {
+    "prefix": "continue",
+    "body": [
+      "continue;"
+    ],
+    "description": "Continue to the next loop iteration"
+  },
+  "Using": {
+    "prefix": "using",
+    "body": [
+      "using \"${1:path.vx}\";"
+    ],
+    "description": "Import another Velox source file"
+  },
+  "Import": {
+    "prefix": "import",
+    "body": [
+      "import ${1:module};"
+    ],
+    "description": "Import a module"
+  },
+  "Public Item": {
+    "prefix": "pub",
+    "body": [
+      "pub ${1:fn} ${2:name}() {",
+      "    $0",
+      "}"
+    ],
+    "description": "Create a public item"
+  },
+  "Export": {
+    "prefix": "export",
+    "body": [
+      "export ${1:name};"
+    ],
+    "description": "Export a module item"
+  },
+  "Guard": {
+    "prefix": "guard",
+    "body": [
+      "guard ${1:condition} else {",
+      "    return;",
+      "};"
+    ],
+    "description": "Create a guard condition"
+  },
+  "Retry": {
+    "prefix": "retry",
+    "body": [
+      "retry ${1:3} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Create a retry block"
+  },
+  "Cache": {
+    "prefix": "cache",
+    "body": [
+      "cache fn ${1:name}(${2}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Create a cached function"
   }
 }

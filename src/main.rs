@@ -10,6 +10,7 @@ fn main() {
         println!("Velox compiler {}", env!("CARGO_PKG_VERSION"));
         println!("\nUsage:");
         println!("  veloxc <file.vx> [-o <output>]");
+        println!("  veloxc <file.vx> --check [--error-format=json]");
         println!("  veloxc <file.vx> --py [-o <output-dir>]");
         println!("  veloxc pkg <init|add|list> ...");
         println!("  veloxc fmt <file.vx> [--check]");
@@ -124,7 +125,32 @@ fn main() {
         process::exit(1);
     }
 
-    let src_path = &args[1];
+    let check_only = args.iter().any(|a| a == "--check");
+    let json_errors = args
+        .iter()
+        .any(|a| a == "--error-format=json" || a == "--json");
+
+    let mut src_opt: Option<&String> = None;
+    let mut idx = 1;
+    while idx < args.len() {
+        if args[idx] == "-o" {
+            idx += 2;
+            continue;
+        }
+        if !args[idx].starts_with('-') {
+            src_opt = Some(&args[idx]);
+            break;
+        }
+        idx += 1;
+    }
+
+    let Some(src_path) = src_opt else {
+        eprintln!("usage:");
+        eprintln!("  veloxc <file.vx> [-o <out>] [--check] [--error-format=json]");
+        eprintln!("  veloxc <file.vx> --py [-o <outdir>]");
+        eprintln!("  veloxc --explain <CODE>");
+        process::exit(1);
+    };
 
     // --py mode
     if args.iter().any(|a| a == "--py") {
@@ -132,7 +158,24 @@ fn main() {
         match driver::compile_py(src_path, &out_dir) {
             Ok(_) => {}
             Err(e) => {
-                eprintln!("error: {}", e);
+                report_cli_err(&e, json_errors);
+                process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if check_only {
+        match driver::check(src_path) {
+            Ok(_) => {
+                if json_errors {
+                    println!("{{\"status\":\"ok\"}}");
+                } else {
+                    println!("check passed: {}", src_path);
+                }
+            }
+            Err(e) => {
+                report_cli_err(&e, json_errors);
                 process::exit(1);
             }
         }
@@ -148,12 +191,61 @@ fn main() {
     });
 
     match driver::compile(src_path, &out) {
-        Ok(_) => println!("built: {}", out),
+        Ok(_) => {
+            if json_errors {
+                println!("{}", serde_json::json!({ "status": "ok", "output": out }));
+            } else {
+                println!("built: {}", out);
+            }
+        }
         Err(e) => {
-            eprintln!("error: {}", e);
+            report_cli_err(&e, json_errors);
             process::exit(1);
         }
     }
+}
+
+fn report_cli_err(err: &str, json_mode: bool) {
+    if !json_mode {
+        eprintln!("error: {}", err);
+        return;
+    }
+    let mut file: Option<&str> = None;
+    let mut line: Option<usize> = None;
+    let mut col: Option<usize> = None;
+    let mut rest = err;
+    let parts: Vec<&str> = err.splitn(4, ':').collect();
+    if parts.len() == 4 {
+        if let (Ok(l), Ok(c)) = (
+            parts[1].trim().parse::<usize>(),
+            parts[2].trim().parse::<usize>(),
+        ) {
+            file = Some(parts[0]);
+            line = Some(l);
+            col = Some(c);
+            rest = parts[3].trim();
+        }
+    }
+    let (code, message) = if rest.len() >= 6
+        && rest.starts_with('E')
+        && rest[1..5].chars().all(|ch| ch.is_ascii_digit())
+        && rest.as_bytes()[5] == b':'
+    {
+        (Some(&rest[..5]), rest[6..].trim())
+    } else {
+        (None, rest)
+    };
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "status": "error",
+            "code": code,
+            "file": file,
+            "line": line,
+            "col": col,
+            "message": message,
+        })
+    );
 }
 
 fn find_after(args: &[String], flag: &str) -> Option<String> {

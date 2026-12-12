@@ -50,9 +50,15 @@ impl CEmitter {
             .map(|f| f.name.clone())
             .collect();
 
+        self.out.push_str(
+            "#if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)\n#define _POSIX_C_SOURCE 200809L\n#endif\n",
+        );
         self.out
             .push_str("#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#include <sys/wait.h>\n\n");
         self.out.push_str("typedef const char* velox_str;\n");
+        self.out.push_str(
+            "static double velox_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0; }\n",
+        );
         self.out.push_str(
             "static void velox_panic(const char *msg) { fprintf(stderr, \"PANIC: %s\\n\", msg); exit(1); }\n",
         );
@@ -841,10 +847,23 @@ static double velox_py_call_f64(const char *module_name,
                     .iter()
                     .map(|(n, t)| format!("{} {}", c_ty(t), c_var_name(n)))
                     .collect();
+                let fn_c_name = self.c_fn_name(&f.name);
+                let use_memo = f.cached
+                    && f.ret != Ty::Void
+                    && (1..=2).contains(&f.params.len())
+                    && f.params
+                        .iter()
+                        .all(|(_, t)| matches!(t, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str));
+                let impl_name = if use_memo {
+                    format!("{}__uncached", fn_c_name)
+                } else {
+                    fn_c_name.clone()
+                };
                 self.out.push_str(&format!(
-                    "{} {}({}) {{\n",
+                    "{}{} {}({}) {{\n",
+                    if use_memo { "static " } else { "" },
                     c_ty(&f.ret),
-                    self.c_fn_name(&f.name),
+                    impl_name,
                     params.join(", ")
                 ));
                 for s in &f.body {
@@ -854,6 +873,65 @@ static double velox_py_call_f64(const char *module_name,
                     self.emit_defers(1);
                 }
                 self.out.push_str("}\n");
+                if use_memo {
+                    let ret_c = c_ty(&f.ret);
+                    let mut statics = String::from("  static int _init[256];\n");
+                    let mut prep = String::from("  uint64_t _h = 14695981039346656037ULL;\n");
+                    let mut eqs = Vec::new();
+                    let mut stores = Vec::new();
+                    let mut call_args = Vec::new();
+                    for (j, (pn, pt)) in f.params.iter().enumerate() {
+                        let p = c_var_name(pn);
+                        call_args.push(p.clone());
+                        match pt {
+                            Ty::I64 => {
+                                statics.push_str(&format!("  static int64_t _k{j}[256];\n"));
+                                prep.push_str(&format!(
+                                    "  _h = (_h ^ (uint64_t){p}) * 1099511628211ULL;\n"
+                                ));
+                                eqs.push(format!("(_k{j}[_idx] == {p})"));
+                                stores.push(format!("_k{j}[_idx] = {p};"));
+                            }
+                            Ty::Bool => {
+                                statics.push_str(&format!("  static bool _k{j}[256];\n"));
+                                prep.push_str(&format!(
+                                    "  _h = (_h ^ (uint64_t)({p} ? 1 : 0)) * 1099511628211ULL;\n"
+                                ));
+                                eqs.push(format!("(_k{j}[_idx] == {p})"));
+                                stores.push(format!("_k{j}[_idx] = {p};"));
+                            }
+                            Ty::F64 => {
+                                statics.push_str(&format!("  static uint64_t _k{j}[256];\n"));
+                                prep.push_str(&format!(
+                                    "  uint64_t _fb{j} = 0; memcpy(&_fb{j}, &{p}, sizeof(double));\n  _h = (_h ^ _fb{j}) * 1099511628211ULL;\n"
+                                ));
+                                eqs.push(format!("(_k{j}[_idx] == _fb{j})"));
+                                stores.push(format!("_k{j}[_idx] = _fb{j};"));
+                            }
+                            Ty::Str => {
+                                statics.push_str(&format!("  static char *_k{j}[256];\n"));
+                                prep.push_str(&format!(
+                                    "  if ({p}) {{ for (const unsigned char *_p = (const unsigned char *){p}; *_p; _p++) {{ _h = (_h ^ (uint64_t)(*_p)) * 1099511628211ULL; }} }}\n"
+                                ));
+                                eqs.push(format!(
+                                    "(_k{j}[_idx] != NULL && {p} != NULL && strcmp(_k{j}[_idx], {p}) == 0)"
+                                ));
+                                stores.push(format!(
+                                    "free(_k{j}[_idx]); if ({p}) {{ size_t _sl{j} = strlen({p}) + 1; _k{j}[_idx] = (char *)malloc(_sl{j}); if (_k{j}[_idx]) memcpy(_k{j}[_idx], {p}, _sl{j}); }} else {{ _k{j}[_idx] = NULL; }}"
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    statics.push_str(&format!("  static {ret_c} _v[256];\n"));
+                    let eq_cond = eqs.join(" && ");
+                    let store_stmts = stores.join(" ");
+                    let call_list = call_args.join(", ");
+                    let sig = params.join(", ");
+                    self.out.push_str(&format!(
+                        "{ret_c} {fn_c_name}({sig}) {{\n{statics}{prep}  uint64_t _idx = _h & 255ULL;\n  if (_init[_idx] && {eq_cond}) return _v[_idx];\n  {ret_c} _res = {impl_name}({call_list});\n  _init[_idx] = 1; {store_stmts} _v[_idx] = _res;\n  return _res;\n}}\n"
+                    ));
+                }
             }
         }
         if let Some(err) = self.error.take() {
@@ -1107,6 +1185,97 @@ static double velox_py_call_f64(const char *module_name,
                         self.loop_labels.pop();
                         self.var_ty = saved;
                     }
+                    Stmt::Until { cond, body } => {
+                        let cx = self.expr(cond);
+                        let saved = self.var_ty.clone();
+                        self.loop_labels.push(CLoopFrame {
+                            velox_label: Some(label.clone()),
+                            cont_c_label: cont_lbl.clone(),
+                            brk_c_label: brk_lbl.clone(),
+                            res_var: None,
+                        });
+                        self.out.push_str(&format!("{}while (!({})) {{\n", pad, cx));
+                        for st in body {
+                            self.emit_stmt(st, ind + 1);
+                        }
+                        self.out.push_str(&format!("{}{}:;\n", pad, cont_lbl));
+                        self.out.push_str(&format!("{}}}\n", pad));
+                        self.out.push_str(&format!("{}{}:;\n", pad, brk_lbl));
+                        self.loop_labels.pop();
+                        self.var_ty = saved;
+                    }
+                    Stmt::Repeat { count, body } | Stmt::Retry { count, body } => {
+                        let nx = self.expr(count);
+                        let saved = self.var_ty.clone();
+                        let idx = format!("_lcnt_{}", id);
+                        let max_v = format!("_lmax_{}", id);
+                        self.loop_labels.push(CLoopFrame {
+                            velox_label: Some(label.clone()),
+                            cont_c_label: cont_lbl.clone(),
+                            brk_c_label: brk_lbl.clone(),
+                            res_var: None,
+                        });
+                        self.out.push_str(&format!(
+                            "{}for (int64_t {} = 0, {} = ({}); {} < {}; {}++) {{\n",
+                            pad, idx, max_v, nx, idx, max_v, idx
+                        ));
+                        for st in body {
+                            self.emit_stmt(st, ind + 1);
+                        }
+                        self.out.push_str(&format!("{}{}:;\n", pad, cont_lbl));
+                        self.out.push_str(&format!("{}}}\n", pad));
+                        self.out.push_str(&format!("{}{}:;\n", pad, brk_lbl));
+                        self.loop_labels.pop();
+                        self.var_ty = saved;
+                    }
+                    Stmt::Batch {
+                        var,
+                        source,
+                        size,
+                        body,
+                    } => {
+                        let src_ty = self.expr_ty(source);
+                        let elem_sfx = match &src_ty {
+                            Ty::List(elem) => list_suffix(elem),
+                            _ => "i64",
+                        };
+                        let src_e = self.expr(source);
+                        let sz_e = self.expr(size);
+                        let saved = self.var_ty.clone();
+                        self.var_ty.insert(var.clone(), src_ty);
+                        self.loop_labels.push(CLoopFrame {
+                            velox_label: Some(label.clone()),
+                            cont_c_label: cont_lbl.clone(),
+                            brk_c_label: brk_lbl.clone(),
+                            res_var: None,
+                        });
+                        let bsrc = format!("_lbsrc_{}", id);
+                        let blen = format!("_lblen_{}", id);
+                        let bsz = format!("_lbsz_{}", id);
+                        let bi = format!("_lbi_{}", id);
+                        let bend = format!("_lbend_{}", id);
+                        self.out.push_str(&format!(
+                            "{}{{\n{}  int64_t {} = {};\n{}  int64_t {} = velox_list_{}_len({});\n{}  int64_t {} = ({});\n{}  if ({} <= 0) velox_panic(\"batch size must be > 0\");\n{}  for (int64_t {} = 0; {} < {}; {} += {}) {{\n{}    int64_t {} = {} + {};\n{}    if ({} > {}) {} = {};\n{}    int64_t {} = velox_list_{}_slice({}, {}, {});\n",
+                            pad,
+                            pad, bsrc, src_e,
+                            pad, blen, elem_sfx, bsrc,
+                            pad, bsz, sz_e,
+                            pad, bsz,
+                            pad, bi, bi, blen, bi, bsz,
+                            pad, bend, bi, bsz,
+                            pad, bend, blen, bend, blen,
+                            pad, c_var_name(var), elem_sfx, bsrc, bi, bend
+                        ));
+                        for st in body {
+                            self.emit_stmt(st, ind + 2);
+                        }
+                        self.out.push_str(&format!(
+                            "{}  {}:;\n{}  }}\n{}  {}:;\n{}}}\n",
+                            pad, cont_lbl, pad, pad, brk_lbl, pad
+                        ));
+                        self.loop_labels.pop();
+                        self.var_ty = saved;
+                    }
                     _ => self.emit_stmt(inner, ind),
                 }
             }
@@ -1115,43 +1284,176 @@ static double velox_py_call_f64(const char *module_name,
             }
             Stmt::Unless { cond, body } => {
                 let c = self.expr(cond);
+                let saved = self.var_ty.clone();
                 self.out.push_str(&format!("{}if (!({})) {{\n", pad, c));
                 for st in body {
                     self.emit_stmt(st, ind + 1);
                 }
                 self.out.push_str(&format!("{}}}\n", pad));
+                self.var_ty = saved;
             }
             Stmt::Until { cond, body } => {
                 let c = self.expr(cond);
+                let saved = self.var_ty.clone();
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                self.loop_labels.push(CLoopFrame {
+                    velox_label: None,
+                    cont_c_label: format!("_vlcont_{}", id),
+                    brk_c_label: format!("_vlbrk_{}", id),
+                    res_var: None,
+                });
                 self.out.push_str(&format!("{}while (!({})) {{\n", pad, c));
                 for st in body {
                     self.emit_stmt(st, ind + 1);
                 }
                 self.out.push_str(&format!("{}}}\n", pad));
+                self.loop_labels.pop();
+                self.var_ty = saved;
             }
             Stmt::Repeat { count, body } => {
                 let n = self.expr(count);
-                let idx = format!("_rep_{}", ind);
+                let saved = self.var_ty.clone();
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let idx = format!("_rep_{}", id);
+                let max_v = format!("_rep_max_{}", id);
+                self.loop_labels.push(CLoopFrame {
+                    velox_label: None,
+                    cont_c_label: format!("_vlcont_{}", id),
+                    brk_c_label: format!("_vlbrk_{}", id),
+                    res_var: None,
+                });
                 self.out.push_str(&format!(
-                    "{}for (int64_t {} = 0; {} < ({}); {}++) {{\n",
-                    pad, idx, idx, n, idx
+                    "{}for (int64_t {} = 0, {} = ({}); {} < {}; {}++) {{\n",
+                    pad, idx, max_v, n, idx, max_v, idx
                 ));
                 for st in body {
                     self.emit_stmt(st, ind + 1);
                 }
                 self.out.push_str(&format!("{}}}\n", pad));
+                self.loop_labels.pop();
+                self.var_ty = saved;
+            }
+            Stmt::Bench { label, body } => {
+                let lbl = self.expr(label);
+                let saved = self.var_ty.clone();
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let lvar = format!("_bench_lbl_{}", id);
+                let t0 = format!("_bench_t0_{}", id);
+                self.out.push_str(&format!(
+                    "{}{{\n{}  velox_str {} = {};\n{}  double {} = velox_now_ms();\n",
+                    pad, pad, lvar, lbl, pad, t0
+                ));
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.out.push_str(&format!(
+                    "{}  printf(\"[bench] %s: %.3fms\\n\", {}, velox_now_ms() - {});\n{}}}\n",
+                    pad, lvar, t0, pad
+                ));
+                self.var_ty = saved;
+            }
+            Stmt::Retry { count, body } => {
+                let n = self.expr(count);
+                let saved = self.var_ty.clone();
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let idx = format!("_retry_{}", id);
+                let max_v = format!("_retry_max_{}", id);
+                self.loop_labels.push(CLoopFrame {
+                    velox_label: None,
+                    cont_c_label: format!("_vlcont_{}", id),
+                    brk_c_label: format!("_vlbrk_{}", id),
+                    res_var: None,
+                });
+                self.out.push_str(&format!(
+                    "{}for (int64_t {} = 0, {} = ({}); {} < {}; {}++) {{\n",
+                    pad, idx, max_v, n, idx, max_v, idx
+                ));
+                for st in body {
+                    self.emit_stmt(st, ind + 1);
+                }
+                self.out.push_str(&format!("{}}}\n", pad));
+                self.loop_labels.pop();
+                self.var_ty = saved;
+            }
+            Stmt::Batch {
+                var,
+                source,
+                size,
+                body,
+            } => {
+                let src_ty = self.expr_ty(source);
+                let elem_sfx = match &src_ty {
+                    Ty::List(elem) => list_suffix(elem),
+                    _ => "i64",
+                };
+                let src_e = self.expr(source);
+                let sz_e = self.expr(size);
+                let saved = self.var_ty.clone();
+                self.var_ty.insert(var.clone(), src_ty);
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                self.loop_labels.push(CLoopFrame {
+                    velox_label: None,
+                    cont_c_label: format!("_vlcont_{}", id),
+                    brk_c_label: format!("_vlbrk_{}", id),
+                    res_var: None,
+                });
+                let bsrc = format!("_bsrc_{}", id);
+                let blen = format!("_blen_{}", id);
+                let bsz = format!("_bsz_{}", id);
+                let bi = format!("_bi_{}", id);
+                let bend = format!("_bend_{}", id);
+                self.out.push_str(&format!(
+                    "{}{{\n{}  int64_t {} = {};\n{}  int64_t {} = velox_list_{}_len({});\n{}  int64_t {} = ({});\n{}  if ({} <= 0) velox_panic(\"batch size must be > 0\");\n{}  for (int64_t {} = 0; {} < {}; {} += {}) {{\n{}    int64_t {} = {} + {};\n{}    if ({} > {}) {} = {};\n{}    int64_t {} = velox_list_{}_slice({}, {}, {});\n",
+                    pad,
+                    pad, bsrc, src_e,
+                    pad, blen, elem_sfx, bsrc,
+                    pad, bsz, sz_e,
+                    pad, bsz,
+                    pad, bi, bi, blen, bi, bsz,
+                    pad, bend, bi, bsz,
+                    pad, bend, blen, bend, blen,
+                    pad, c_var_name(var), elem_sfx, bsrc, bi, bend
+                ));
+                for st in body {
+                    self.emit_stmt(st, ind + 2);
+                }
+                self.out.push_str(&format!("{}  }}\n{}}}\n", pad, pad));
+                self.loop_labels.pop();
+                self.var_ty = saved;
+            }
+            Stmt::TensorDecl { name, values, .. } => {
+                let val_e = self.expr(values);
+                self.var_ty
+                    .insert(name.clone(), Ty::List(Box::new(Ty::F64)));
+                self.out.push_str(&format!(
+                    "{}int64_t {} = {};\n",
+                    pad,
+                    c_var_name(name),
+                    val_e
+                ));
             }
             Stmt::ForeignBlock { lang, code } => {
-                let escaped = code.replace('\\', "\\\\").replace('"', "\\\"");
+                let escaped = escape_c_string(code);
                 if lang == "python" {
                     self.out.push_str(&format!(
                         "{}{{ pid_t _pid = fork(); if (_pid == 0) {{ execlp(\"python3\", \"python3\", \"-c\", \"{}\", (char*)NULL); _exit(127); }} else if (_pid < 0) {{ velox_panic(\"failed to fork for python block\"); }} else {{ int _st = 0; waitpid(_pid, &_st, 0); if (!WIFEXITED(_st) || WEXITSTATUS(_st) != 0) velox_panic(\"python block failed\"); }} }}\n",
                         pad, escaped
                     ));
+                } else if lang == "sh" {
+                    self.out.push_str(&format!(
+                        "{}{{ pid_t _pid = fork(); if (_pid == 0) {{ execl(\"/bin/sh\", \"sh\", \"-c\", \"{}\", (char*)NULL); _exit(127); }} else if (_pid < 0) {{ velox_panic(\"failed to fork for sh block\"); }} else {{ int _st = 0; waitpid(_pid, &_st, 0); if (!WIFEXITED(_st) || WEXITSTATUS(_st) != 0) velox_panic(\"sh block failed\"); }} }}\n",
+                        pad, escaped
+                    ));
                 } else {
+                    let safe_comment = code.replace("*/", "* /").replace('\n', " ");
                     self.out.push_str(&format!(
                         "{}/* inline {} block: {} */\n",
-                        pad, lang, escaped
+                        pad, lang, safe_comment
                     ));
                 }
             }
@@ -1262,6 +1564,14 @@ static double velox_py_call_f64(const char *module_name,
         let c_var = c_var_name(var);
         let cmp = if inclusive { "<=" } else { "<" };
         let saved = self.var_ty.clone();
+        let fid = self.temp_counter;
+        self.temp_counter += 1;
+        self.loop_labels.push(CLoopFrame {
+            velox_label: None,
+            cont_c_label: format!("_vlcont_{}", fid),
+            brk_c_label: format!("_vlbrk_{}", fid),
+            res_var: None,
+        });
 
         self.var_ty.insert(var.to_string(), Ty::I64);
 
@@ -1284,6 +1594,7 @@ static double velox_py_call_f64(const char *module_name,
 
         self.out.push_str(&format!("{}  }}\n", pad));
         self.out.push_str(&format!("{}}}\n", pad));
+        self.loop_labels.pop();
         self.var_ty = saved;
     }
 
@@ -1292,6 +1603,14 @@ static double velox_py_call_f64(const char *module_name,
         let c_var = c_var_name(var);
         let saved = self.var_ty.clone();
         let iter_ty = self.expr_ty(iter);
+        let fid = self.temp_counter;
+        self.temp_counter += 1;
+        self.loop_labels.push(CLoopFrame {
+            velox_label: None,
+            cont_c_label: format!("_vlcont_{}", fid),
+            brk_c_label: format!("_vlbrk_{}", fid),
+            res_var: None,
+        });
 
         if iter_ty == Ty::Range {
             self.var_ty.insert(var.to_string(), Ty::I64);
@@ -1311,6 +1630,7 @@ static double velox_py_call_f64(const char *module_name,
             }
             self.out.push_str(&format!("{}  }}\n", pad));
             self.out.push_str(&format!("{}}}\n", pad));
+            self.loop_labels.pop();
             self.var_ty = saved;
             return;
         }
@@ -1354,6 +1674,7 @@ static double velox_py_call_f64(const char *module_name,
 
         self.out.push_str(&format!("{}  }}\n", pad));
         self.out.push_str(&format!("{}}}\n", pad));
+        self.loop_labels.pop();
         self.var_ty = saved;
     }
 
@@ -1435,7 +1756,10 @@ static double velox_py_call_f64(const char *module_name,
                 | Stmt::Guard { else_body: b, .. }
                 | Stmt::Unless { body: b, .. }
                 | Stmt::Until { body: b, .. }
-                | Stmt::Repeat { body: b, .. } => {
+                | Stmt::Repeat { body: b, .. }
+                | Stmt::Bench { body: b, .. }
+                | Stmt::Retry { body: b, .. }
+                | Stmt::Batch { body: b, .. } => {
                     if let Some(ty) = self.loop_break_ty(b) {
                         return Some(ty);
                     }
@@ -1572,7 +1896,25 @@ static double velox_py_call_f64(const char *module_name,
             Expr::Call(n, _) => {
                 if matches!(
                     n.as_str(),
-                    "sqrt"
+                    "tensor_scale"
+                        | "tensor_add"
+                        | "tensor_sub"
+                        | "tensor_mul"
+                        | "tensor_relu"
+                        | "tensor_sigmoid"
+                        | "tensor_zeros"
+                ) {
+                    return Ty::List(Box::new(Ty::F64));
+                }
+                if n == "tensor_argmax" {
+                    return Ty::I64;
+                }
+                if matches!(
+                    n.as_str(),
+                    "tensor_sum"
+                        | "tensor_mean"
+                        | "tensor_dot"
+                        | "sqrt"
                         | "pow"
                         | "sin"
                         | "cos"
@@ -2665,6 +3007,50 @@ static double velox_py_call_f64(const char *module_name,
                     let b = self.expr(&args[1].value);
                     return format!("pow((double)({}), (double)({}))", a, b);
                 }
+                if n == "tensor_sum" {
+                    let t = self.expr(&args[0].value);
+                    return format!("({{ int64_t _t = {}; int64_t _len = velox_list_f64_len(_t); double _s = 0.0; for (int64_t _i = 0; _i < _len; _i++) _s += velox_list_f64_get(_t, _i); _s; }})", t);
+                }
+                if n == "tensor_mean" {
+                    let t = self.expr(&args[0].value);
+                    return format!("({{ int64_t _t = {}; int64_t _len = velox_list_f64_len(_t); double _s = 0.0; for (int64_t _i = 0; _i < _len; _i++) _s += velox_list_f64_get(_t, _i); (_len > 0) ? (_s / (double)_len) : 0.0; }})", t);
+                }
+                if n == "tensor_dot" {
+                    let a = self.expr(&args[0].value);
+                    let b = self.expr(&args[1].value);
+                    return format!("({{ int64_t _a = {}; int64_t _b = {}; int64_t _la = velox_list_f64_len(_a); int64_t _lb = velox_list_f64_len(_b); if (_la != _lb) velox_panic(\"tensor dimension mismatch\"); double _s = 0.0; for (int64_t _i = 0; _i < _la; _i++) _s += velox_list_f64_get(_a, _i) * velox_list_f64_get(_b, _i); _s; }})", a, b);
+                }
+                if n == "tensor_scale" {
+                    let t = self.expr(&args[0].value);
+                    let f = self.expr(&args[1].value);
+                    return format!("({{ int64_t _t = {}; double _f = (double)({}); int64_t _len = velox_list_f64_len(_t); int64_t _out = velox_list_f64_new(); for (int64_t _i = 0; _i < _len; _i++) velox_list_f64_push(_out, velox_list_f64_get(_t, _i) * _f); _out; }})", t, f);
+                }
+                if matches!(n.as_str(), "tensor_add" | "tensor_sub" | "tensor_mul") {
+                    let a = self.expr(&args[0].value);
+                    let b = self.expr(&args[1].value);
+                    let op = match n.as_str() {
+                        "tensor_add" => "+",
+                        "tensor_sub" => "-",
+                        _ => "*",
+                    };
+                    return format!("({{ int64_t _a = {}; int64_t _b = {}; int64_t _la = velox_list_f64_len(_a); int64_t _lb = velox_list_f64_len(_b); if (_la != _lb) velox_panic(\"tensor dimension mismatch\"); int64_t _out = velox_list_f64_new(); for (int64_t _i = 0; _i < _la; _i++) velox_list_f64_push(_out, velox_list_f64_get(_a, _i) {} velox_list_f64_get(_b, _i)); _out; }})", a, b, op);
+                }
+                if n == "tensor_relu" {
+                    let t = self.expr(&args[0].value);
+                    return format!("({{ int64_t _t = {}; int64_t _len = velox_list_f64_len(_t); int64_t _out = velox_list_f64_new(); for (int64_t _i = 0; _i < _len; _i++) {{ double _v = velox_list_f64_get(_t, _i); velox_list_f64_push(_out, _v > 0.0 ? _v : 0.0); }} _out; }})", t);
+                }
+                if n == "tensor_sigmoid" {
+                    let t = self.expr(&args[0].value);
+                    return format!("({{ int64_t _t = {}; int64_t _len = velox_list_f64_len(_t); int64_t _out = velox_list_f64_new(); for (int64_t _i = 0; _i < _len; _i++) {{ double _v = velox_list_f64_get(_t, _i); velox_list_f64_push(_out, 1.0 / (1.0 + exp(-_v))); }} _out; }})", t);
+                }
+                if n == "tensor_argmax" {
+                    let t = self.expr(&args[0].value);
+                    return format!("({{ int64_t _t = {}; int64_t _len = velox_list_f64_len(_t); if (_len <= 0) velox_panic(\"tensor_argmax on empty tensor\"); int64_t _best = 0; double _bv = velox_list_f64_get(_t, 0); for (int64_t _i = 1; _i < _len; _i++) {{ double _v = velox_list_f64_get(_t, _i); if (_v > _bv) {{ _bv = _v; _best = _i; }} }} _best; }})", t);
+                }
+                if n == "tensor_zeros" {
+                    let cnt = self.expr(&args[0].value);
+                    return format!("({{ int64_t _n = ({}); if (_n < 0) velox_panic(\"tensor_zeros size must be >= 0\"); int64_t _out = velox_list_f64_new(); for (int64_t _i = 0; _i < _n; _i++) velox_list_f64_push(_out, 0.0); _out; }})", cnt);
+                }
                 if n == "rand_seed" {
                     let s = self.expr(&args[0].value);
                     return format!("srand((unsigned int)({}))", s);
@@ -3547,10 +3933,31 @@ fn collect_stmt_tuples(
                 collect_expr_tuples(a, var_ty, struct_fields, fn_ret, seen, out);
                 collect_expr_tuples(b, var_ty, struct_fields, fn_ret, seen, out);
             }
+            Stmt::Repeat { count: e, body }
+            | Stmt::Bench { label: e, body }
+            | Stmt::Retry { count: e, body } => {
+                collect_expr_tuples(e, var_ty, struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+            }
+            Stmt::Batch {
+                var,
+                source,
+                size,
+                body,
+            } => {
+                collect_expr_tuples(source, var_ty, struct_fields, fn_ret, seen, out);
+                collect_expr_tuples(size, var_ty, struct_fields, fn_ret, seen, out);
+                let mut inner = var_ty.clone();
+                inner.insert(var.clone(), Ty::List(Box::new(Ty::I64)));
+                collect_stmt_tuples(body, &mut inner, struct_fields, fn_ret, seen, out);
+            }
+            Stmt::TensorDecl { name, values, .. } => {
+                collect_expr_tuples(values, var_ty, struct_fields, fn_ret, seen, out);
+                var_ty.insert(name.clone(), Ty::List(Box::new(Ty::F64)));
+            }
             Stmt::Return(None)
             | Stmt::Break { .. }
             | Stmt::Continue { .. }
-            | Stmt::Repeat { .. }
             | Stmt::ForeignBlock { .. } => {}
         }
     }
@@ -3803,6 +4210,42 @@ fn analyze_parallel_block(
                 let mut nested_locals = locals.clone();
                 nested_locals.insert(var.clone());
                 analyze_parallel_block(body, outer, &mut nested_locals, access)?;
+            }
+
+            Stmt::Guard {
+                cond: e,
+                else_body: body,
+            }
+            | Stmt::Unless { cond: e, body }
+            | Stmt::Until { cond: e, body }
+            | Stmt::Repeat { count: e, body }
+            | Stmt::Bench { label: e, body }
+            | Stmt::Retry { count: e, body } => {
+                count_parallel_reads(e, outer, locals, access);
+                let mut nested_locals = locals.clone();
+                analyze_parallel_block(body, outer, &mut nested_locals, access)?;
+            }
+
+            Stmt::Batch {
+                var,
+                source,
+                size,
+                body,
+            } => {
+                count_parallel_reads(source, outer, locals, access);
+                count_parallel_reads(size, outer, locals, access);
+                let mut nested_locals = locals.clone();
+                nested_locals.insert(var.clone());
+                analyze_parallel_block(body, outer, &mut nested_locals, access)?;
+            }
+
+            Stmt::TensorDecl { name, values, .. } => {
+                count_parallel_reads(values, outer, locals, access);
+                locals.insert(name.clone());
+            }
+
+            Stmt::Labeled(_, inner) => {
+                analyze_parallel_block(std::slice::from_ref(inner), outer, locals, access)?;
             }
 
             Stmt::ParallelFor { .. } => {

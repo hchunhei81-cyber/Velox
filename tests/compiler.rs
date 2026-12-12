@@ -2827,3 +2827,242 @@ fn test_cli_error_includes_file_line_and_col() {
         stderr
     );
 }
+
+#[test]
+fn test_ai_ml_keywords_bench_retry_batch_cache_tensor() {
+    let case = Case::new(
+        r#"
+cache fn fib_cached(n: i64) -> i64 {
+    if n <= 1 {
+        return n;
+    }
+    return fib_cached(n - 1) + fib_cached(n - 2);
+}
+
+fn main() -> void {
+    tensor a = [1.0, 2.0, 3.0];
+    tensor b = [4.0, 5.0, 6.0];
+    println(tensor_sum(a));
+    println(tensor_mean(a));
+    println(tensor_dot(a, b));
+    let scaled = tensor_scale(a, 2.0);
+    println(tensor_sum(scaled));
+    let added = tensor_add(a, b);
+    println(tensor_sum(added));
+
+    println(fib_cached(10));
+
+    let mut tries: i64 = 0;
+    retry 5 {
+        tries = tries + 1;
+        if tries == 3 {
+            break;
+        }
+    }
+    println(tries);
+
+    let items: [i64] = [1, 2, 3, 4, 5];
+    let mut batch_count: i64 = 0;
+    batch chunk in items size 2 {
+        batch_count = batch_count + 1;
+        println(chunk[0]);
+    }
+    println(batch_count);
+
+    bench "step" {
+        let mut s: i64 = 0;
+        s = s + 1;
+    }
+}
+"#,
+    );
+    let comp = case.compile();
+    assert!(
+        comp.status.success(),
+        "compile failed:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+    let out_raw = case.run();
+    assert!(out_raw.status.success());
+    let out = String::from_utf8_lossy(&out_raw.stdout);
+    assert!(out.contains("6\n"), "got:\n{}", out);
+    assert!(out.contains("2\n"), "got:\n{}", out);
+    assert!(out.contains("32\n"), "got:\n{}", out);
+    assert!(out.contains("12\n"), "got:\n{}", out);
+    assert!(out.contains("21\n"), "got:\n{}", out);
+    assert!(out.contains("55\n"), "got:\n{}", out);
+    assert!(out.contains("3\n"), "got:\n{}", out);
+    assert!(out.contains("[bench] step:"), "got:\n{}", out);
+
+    let err_bench = Case::new("fn main() -> void { bench 123 { } }").compile();
+    assert!(!err_bench.status.success());
+
+    let err_retry = Case::new("fn main() -> void { retry \"no\" { } }").compile();
+    assert!(!err_retry.status.success());
+
+    let err_tensor = Case::new("fn main() -> void { tensor t = [1, 2]; }").compile();
+    assert!(!err_tensor.status.success());
+}
+
+#[test]
+fn test_sh_block_and_ai_ml_audit_regressions() {
+    let case = Case::new(
+        r#"
+cache pub fn embed(text: str) -> [f64] {
+    if str_eq(text, "ai") {
+        return [1.0, 2.0, 3.0];
+    }
+    return [0.0, 0.0, 0.0];
+}
+
+cache fn grid_dp(r: i64, c: i64) -> i64 {
+    if r == 0 || c == 0 {
+        return 1;
+    }
+    return grid_dp(r - 1, c) + grid_dp(r, c - 1);
+}
+
+fn pair() -> (i64, i64) {
+    return (10, 20);
+}
+
+fn timed_ret() -> i64 {
+    bench "ret" {
+        return 77;
+    }
+}
+
+fn count_batches<T>(xs: [T]) -> i64 {
+    let mut c: i64 = 0;
+    batch sub in xs size 2 {
+        c = c + sub.len();
+    }
+    return c;
+}
+
+fn main() -> void {
+    // 1. sh {} raw shell block ($VAR, pipes, single quotes, multi-line)
+    sh {
+        MSG='sh_block_ok'
+        echo "$MSG" | tr a-z A-Z
+    }
+
+    // 2. tensor mut + new ML ops
+    tensor mut w = tensor_zeros(3);
+    w = tensor_add(w, [-1.0, 0.0, 4.0]);
+    let r = tensor_relu(w);
+    println(tensor_sum(r));
+    println(tensor_argmax(r));
+    let diff = tensor_sub([5.0, 5.0, 5.0], [1.0, 2.0, 3.0]);
+    let prod = tensor_mul(diff, [2.0, 2.0, 2.0]);
+    println(tensor_sum(prod));
+    let sig = tensor_sigmoid([0.0]);
+    println(tensor_sum(sig));
+
+    // 3. cache fn (str -> [f64] & 2-arg DP)
+    println(tensor_sum(embed("ai")));
+    println(tensor_sum(embed("ai")));
+    println(grid_dp(3, 3));
+
+    // 4. Outer loop + inner retry unlabeled break + tuple inside retry + labeled batch
+    let lv = loop {
+        retry 3 {
+            let (p1, p2) = pair();
+            if p1 + p2 == 30 {
+                break;
+            }
+        }
+        break 99;
+    };
+    println(lv);
+
+    let het = [10, "Velox", true];
+    let mut het_batches: i64 = 0;
+    'b_outer: batch hchunk in het size 2 {
+        het_batches = het_batches + 1;
+        if het_batches == 2 {
+            break 'b_outer;
+        }
+    }
+    println(het_batches);
+
+    println(timed_ret());
+    println(count_batches([10, 20, 30]));
+}
+"#,
+    );
+    let comp = case.compile();
+    assert!(
+        comp.status.success(),
+        "compile failed:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+    let out_raw = case.run();
+    assert!(
+        out_raw.status.success(),
+        "runtime failed:\n{}",
+        String::from_utf8_lossy(&out_raw.stderr)
+    );
+    let out = String::from_utf8_lossy(&out_raw.stdout);
+    assert!(out.contains("SH_BLOCK_OK\n"), "got:\n{}", out);
+    assert!(out.contains("4\n2\n18\n0.5\n"), "got:\n{}", out);
+    assert!(out.contains("6\n6\n20\n99\n2\n77\n3\n"), "got:\n{}", out);
+
+    // Dimension mismatch panics at runtime
+    let mismatch =
+        Case::new("fn main() -> void { println(tensor_dot([1.0, 2.0, 3.0], [1.0, 2.0])); }")
+            .compile_and_run();
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("tensor dimension mismatch"));
+
+    // sh {} non-zero exit panics at runtime
+    let sh_fail = Case::new("fn main() -> void { sh { exit 3 } }").compile_and_run();
+    assert!(!sh_fail.status.success());
+    assert!(String::from_utf8_lossy(&sh_fail.stderr).contains("sh block failed"));
+
+    // Compile-time rejections: batch size <= 0, cache fn returning void, parallel race inside bench
+    let bad_bsz =
+        Case::new("fn main() -> void { batch c in [1, 2] size 0 { println(1); } }").compile();
+    assert!(!bad_bsz.status.success());
+
+    let bad_cache =
+        Case::new("cache fn bad(x: i64) -> void { println(x); }\nfn main() -> void {}").compile();
+    assert!(!bad_cache.status.success());
+
+    let bad_par = Case::new(
+        "fn main() -> void { let mut s = 0; parallel for i in 0..4 { bench \"b\" { s = i; } } }",
+    )
+    .compile();
+    assert!(!bad_par.status.success());
+
+    // CLI --check and --error-format=json
+    let ok_case = Case::new("fn main() -> void { let x: i64 = 1; println(x); }");
+    let chk_ok = std::process::Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            "--check",
+            "--error-format=json",
+            ok_case.source.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(chk_ok.status.success());
+    assert!(String::from_utf8_lossy(&chk_ok.stdout).contains("\"status\":\"ok\""));
+
+    let bad_case = Case::new("fn main() -> void {\n  let x: i64 = \"bad\";\n}");
+    let chk_err = std::process::Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            "--check",
+            "--error-format=json",
+            bad_case.source.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!chk_err.status.success());
+    let err_json = String::from_utf8_lossy(&chk_err.stderr);
+    assert!(
+        err_json.contains("\"status\":\"error\""),
+        "got: {}",
+        err_json
+    );
+    assert!(err_json.contains("\"code\":\"E0308\""), "got: {}", err_json);
+}

@@ -92,7 +92,7 @@
             </article>
             <article class="info-card">
               <span class="card-index">02</span><h3>Typed</h3>
-              <p data-i18n="introCard2">具有 i64、f64、bool、str、void 与结构体类型等基础类型。</p>
+              <p data-i18n="introCard2">具有 i64、f64、bool、str 与结构体类型等基础类型。</p>
             </article>
             <article class="info-card">
               <span class="card-index">03</span><h3>Native</h3>
@@ -213,7 +213,7 @@ total = total + count;</code></pre></div>
               <tr><td><code>f64</code></td><td data-i18n="typeF64">64 位浮点数</td><td><code>let ratio: f64 = 0.75;</code></td></tr>
               <tr><td><code>bool</code></td><td data-i18n="typeBool">布尔值</td><td><code>let active: bool = true;</code></td></tr>
               <tr><td><code>str</code></td><td data-i18n="typeStr">字符串</td><td><code>let name: str = "Ada";</code></td></tr>
-              <tr><td><code>void</code></td><td data-i18n="typeVoid">无返回值函数的返回类型</td><td><code>fn log() -> void { }</code></td></tr>
+              <tr><td><code>void</code></td><td data-i18n="typeVoid">已废弃的无返回值标记；省略返回类型即可</td><td><code>fn log() { }</code></td></tr>
               <tr><td><code>struct</code></td><td data-i18n="typeStruct">用户定义的结构体类型</td><td><code>struct Point { x: f64 }</code></td></tr>
             </tbody>
           </table>
@@ -232,7 +232,7 @@ total = total + count;</code></pre></div>
     }
 }</code></pre></div>
           <h3>while</h3>
-          <div class="code-card"><div class="code-head"><span>WHILE LOOP</span></div><pre><code>fn main() -> void {
+          <div class="code-card"><div class="code-head"><span>WHILE LOOP</span></div><pre><code>fn main() {
     let mut index: i64 = 0;
     while index < 3 {
         println(index);
@@ -240,7 +240,7 @@ total = total + count;</code></pre></div>
     }
 }</code></pre></div>
           <h3>for / range</h3>
-          <div class="code-card"><div class="code-head"><span>RANGE LOOP</span></div><pre><code>fn main() -> void {
+          <div class="code-card"><div class="code-head"><span>RANGE LOOP</span></div><pre><code>fn main() {
     for index in 0..5 {
         println(index);
     }
@@ -251,19 +251,19 @@ total = total + count;</code></pre></div>
         <section class="doc-section" id="functions">
           <div class="section-kicker">07 / FUNCTIONS</div>
           <h2 data-i18n="functionsTitle">函数</h2>
-          <p data-i18n="functionsP">使用 <code>fn</code> 声明函数。参数采用 name: type 形式；返回类型通过 <code>-></code> 指定。没有返回值的函数可使用 <code>void</code>。</p>
+          <p data-i18n="functionsP">使用 <code>fn</code> 声明函数。参数采用 name: type 形式；返回值通过 <code>-></code> 和类型指定。没有返回值时省略箭头和返回类型。</p>
           <div class="code-card"><div class="code-head"><span>FUNCTION DECLARATION</span><button class="copy-btn" type="button" data-copy='fn add(a: i64, b: i64) -> i64 {
     return a + b;
 }
 
-fn main() -> void {
+fn main() {
     let answer: i64 = add(20, 22);
     println(answer);
 }'>复制</button></div><pre><code>fn add(a: i64, b: i64) -> i64 {
     return a + b;
 }
 
-fn main() -> void {
+fn main() {
     let answer: i64 = add(20, 22);
     println(answer);
 }</code></pre></div>
@@ -284,7 +284,7 @@ fn main() -> void {
     y: f64
 }
 
-fn main() -> void {
+fn main() {
     let point: Point = Point {
         x: 3.0,
         y: 4.0
@@ -301,7 +301,7 @@ fn main() -> void {
           <div class="code-card"><div class="code-head"><span>IMPORT A SOURCE FILE</span></div><pre><code>// main.vx
 using "math.vx";
 
-fn main() -> void {
+fn main() {
     println(add(20, 22));
 }</code></pre></div>
           <div class="code-card"><div class="code-head"><span>DEPENDENCY FILE</span></div><pre><code>// math.vx
@@ -313,22 +313,61 @@ fn add(a: i64, b: i64) -> i64 {
 
         <section class="doc-section" id="keywords">
           <div class="section-kicker">10 / KEYWORDS</div>
-          <h2 data-i18n="keywordsTitle">关键字速查</h2>
-          <p data-i18n="keywordsP">下表列出当前语言示例与实现中明确使用的核心保留词。它不是对 lexer 全部 token 的替代清单；新增关键字请以 lexer 实现为准。</p>
-          <div class="keyword-grid">
-            <div><code>fn</code><span data-i18n="kwFn">声明函数</span></div>
-            <div><code>let</code><span data-i18n="kwLet">声明变量绑定</span></div>
-            <div><code>mut</code><span data-i18n="kwMut">声明可变绑定</span></div>
-            <div><code>return</code><span data-i18n="kwReturn">从函数返回</span></div>
-            <div><code>if</code><span data-i18n="kwIf">条件分支</span></div>
-            <div><code>else</code><span data-i18n="kwElse">备选分支</span></div>
-            <div><code>while</code><span data-i18n="kwWhile">条件循环</span></div>
-            <div><code>for</code><span data-i18n="kwFor">范围循环</span></div>
-            <div><code>in</code><span data-i18n="kwIn">范围循环中的迭代语法</span></div>
-            <div><code>struct</code><span data-i18n="kwStruct">声明结构体</span></div>
-            <div><code>using</code><span data-i18n="kwUsing">引入源文件</span></div>
-            <div><code>true / false</code><span data-i18n="kwBool">布尔字面量</span></div>
-          </div>
+          <h2 data-i18n="keywordsTitle">关键字与类型完整说明</h2>
+          <p data-i18n="keywordsP">以下内容逐项说明关键字和类型的含义、作用及最小用法示例。高级构造仍以当前编译器实现和测试为准。</p>
+          <table>
+            <thead><tr><th>关键字 / 类型</th><th>作用与说明</th><th>示例</th></tr></thead>
+            <tbody>
+              <tr><td><code>fn</code></td><td>声明函数。参数写在括号中；有返回值时使用 <code>-> 类型</code>，无返回值时省略箭头。</td><td><code>fn add(a: i64, b: i64) -> i64 { return a + b; }</code></td></tr>
+              <tr><td><code>struct</code></td><td>声明由具名字段组成的结构体，并可用结构体名初始化值。</td><td><code>struct Point { x: f64, y: f64 }</code></td></tr>
+              <tr><td><code>type</code></td><td>声明类型别名或命名类型；具体语法以 parser 测试为准。</td><td><code>type Score = i64;</code></td></tr>
+              <tr><td><code>trait</code></td><td>声明一组类型可实现的接口或约束。</td><td><code>trait Display { fn to_text(self) -> str; }</code></td></tr>
+              <tr><td><code>impl</code></td><td>为类型实现 trait 或提供方法实现。</td><td><code>impl Display for Point { fn to_text(self) -> str { return "Point"; } }</code></td></tr>
+              <tr><td><code>enum</code></td><td>声明有限取值集合的枚举类型。</td><td><code>enum Direction { North, South }</code></td></tr>
+              <tr><td><code>loop</code></td><td>开始无条件循环；通常配合 <code>break</code> 或 <code>return</code>退出。</td><td><code>loop { break; }</code></td></tr>
+              <tr><td><code>let</code></td><td>声明不可变变量绑定。</td><td><code>let count: i64 = 10;</code></td></tr>
+              <tr><td><code>mut</code></td><td>修饰 <code>let</code> 声明，允许变量重新赋值。</td><td><code>let mut count: i64 = 10; count = 11;</code></td></tr>
+              <tr><td><code>return</code></td><td>立即从函数返回；带值时写返回表达式。</td><td><code>if ok { return value; }</code></td></tr>
+              <tr><td><code>break</code></td><td>跳出当前循环或带标签的循环块。</td><td><code>while true { break; }</code></td></tr>
+              <tr><td><code>continue</code></td><td>结束当前循环迭代，并进入下一次迭代。</td><td><code>for i in 0..10 { if i == 3 { continue; } }</code></td></tr>
+              <tr><td><code>if</code></td><td>布尔条件为真时执行对应代码块。</td><td><code>if score &gt;= 60 { println("pass"); }</code></td></tr>
+              <tr><td><code>else</code></td><td>与 <code>if</code> 配对；条件不成立时执行备选分支。</td><td><code>if ok { return 1; } else { return 0; }</code></td></tr>
+              <tr><td><code>while</code></td><td>只要条件为真就重复执行代码块。</td><td><code>while count &gt; 0 { count = count - 1; }</code></td></tr>
+              <tr><td><code>for</code></td><td>遍历范围或可迭代序列。</td><td><code>for i in 0..5 { println(i); }</code></td></tr>
+              <tr><td><code>in</code></td><td>把 <code>for</code> 循环中的迭代变量与范围或集合连接起来。</td><td><code>for item in 0..10 { println(item); }</code></td></tr>
+              <tr><td><code>parallel</code></td><td>声明并行执行的循环或任务；具体支持范围以实现为准。</td><td><code>parallel for i in 0..100 { println(i); }</code></td></tr>
+              <tr><td><code>defer</code></td><td>延迟执行清理工作，直至所在作用域退出。</td><td><code>defer { println("cleaned"); }</code></td></tr>
+              <tr><td><code>guard</code></td><td>守卫条件；条件不满足时执行提前退出分支。</td><td><code>guard ready else { return; }</code></td></tr>
+              <tr><td><code>unless</code></td><td>条件为假时执行代码块。</td><td><code>unless complete { retry(); }</code></td></tr>
+              <tr><td><code>until</code></td><td>重复执行，直到条件变为真。</td><td><code>until ready { poll(); }</code></td></tr>
+              <tr><td><code>repeat</code></td><td>重复执行代码块；具体次数形式以实现支持为准。</td><td><code>repeat { tick(); }</code></td></tr>
+              <tr><td><code>match</code></td><td>根据值的模式选择分支。</td><td><code>match value { 0 =&gt; "zero", _ =&gt; "other" }</code></td></tr>
+              <tr><td><code>switch</code></td><td>按可能值选择分支或动作；属于 lexer/LSP 已识别词汇。</td><td><code>switch mode { 0 =&gt; run_quick(), _ =&gt; run_full() }</code></td></tr>
+              <tr><td><code>using</code></td><td>引入另一个 Velox 源文件作为依赖。</td><td><code>using "math.vx";</code></td></tr>
+              <tr><td><code>import</code></td><td>导入模块或外部语言内容。</td><td><code>import math;</code></td></tr>
+              <tr><td><code>pub</code></td><td>将函数、结构体或其他模块项公开。</td><td><code>pub fn export_name() { }</code></td></tr>
+              <tr><td><code>export</code></td><td>声明模块项可供外部导出或访问。</td><td><code>export fn public_api() { }</code></td></tr>
+              <tr><td><code>true / false</code></td><td>布尔字面量，分别表示真和假。</td><td><code>let ready: bool = true; let done: bool = false;</code></td></tr>
+              <tr><td><code>i64</code></td><td>64 位有符号整数类型。</td><td><code>let age: i64 = 24;</code></td></tr>
+              <tr><td><code>f64</code></td><td>64 位浮点数类型。</td><td><code>let ratio: f64 = 0.75;</code></td></tr>
+              <tr><td><code>bool</code></td><td>布尔值类型，只包含 <code>true</code> 和 <code>false</code>。</td><td><code>let active: bool = true;</code></td></tr>
+              <tr><td><code>str</code></td><td>字符串类型，用双引号字面量表示文本。</td><td><code>let name: str = "Ada";</code></td></tr>
+              <tr><td><code>void</code></td><td>旧式无返回值标记；当前示例不再使用，直接省略 <code>-&gt; void</code>。</td><td><code>fn log() { println("done"); }</code></td></tr>
+              <tr><td><code>python</code></td><td>标记 Python 外部代码块或 Python 相关片段。</td><td><code>python { "print('hello')" }</code></td></tr>
+              <tr><td><code>rust</code></td><td>标记 Rust 外部代码块或 Rust 相关片段。</td><td><code>rust { "fn native() {}" }</code></td></tr>
+              <tr><td><code>java</code></td><td>标记 Java 外部代码块或 Java 相关片段。</td><td><code>java { "class Native {}" }</code></td></tr>
+              <tr><td><code>sh</code></td><td>标记 Shell 外部代码块或 Shell 命令片段。</td><td><code>sh { "echo hello" }</code></td></tr>
+              <tr><td><code>bench</code></td><td>标记基准测试代码或性能测量区块。</td><td><code>bench { run_once(); }</code></td></tr>
+              <tr><td><code>retry</code></td><td>在失败后重试操作；次数或策略以实现支持为准。</td><td><code>retry 3 { connect(); }</code></td></tr>
+              <tr><td><code>batch</code></td><td>标记批量处理数据或任务的代码块。</td><td><code>batch { process(items); }</code></td></tr>
+              <tr><td><code>cache</code></td><td>标记可缓存的函数或计算结果。</td><td><code>cache fn expensive(n: i64) -> i64 { return n * n; }</code></td></tr>
+              <tr><td><code>tensor</code></td><td>标记张量或张量计算相关声明。</td><td><code>tensor weights;</code></td></tr>
+              <tr><td><code>print</code></td><td>输出数值、布尔值或文本，不自动换行。</td><td><code>print("hello");</code></td></tr>
+              <tr><td><code>println</code></td><td>输出值并在末尾换行。</td><td><code>println("hello");</code></td></tr>
+              <tr><td><code>write</code></td><td>向输出目标写入内容。</td><td><code>write("hello");</code></td></tr>
+            </tbody>
+          </table>
+          <div class="callout"><strong data-i18n="keywordTipTitle">函数返回值提示</strong><p data-i18n="keywordTipText">函数是否有返回值由是否出现 <code>-&gt; 返回类型</code> 决定。不要再写 <code>-&gt; void</code>；无返回值函数应写成 <code>fn main() { ... }</code>。</p></div>
         </section>
 
         <section class="doc-section" id="operators">
@@ -408,7 +447,7 @@ fn add(a: i64, b: i64) -> i64 {
     return a + b;
 }
 
-fn main() -> void {
+fn main() {
     let pair: Pair = Pair {
         left: 20,
         right: 22
@@ -425,7 +464,7 @@ fn add(a: i64, b: i64) -> i64 {
     return a + b;
 }
 
-fn main() -> void {
+fn main() {
     let pair: Pair = Pair {
         left: 20,
         right: 22

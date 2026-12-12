@@ -148,3 +148,16 @@ Velox 保留以下关键字，不能用作普通变量、函数或类型名（`s
 - `veloxc doc <file.vx> [-o <out.md>]`：自动生成 Markdown API 文档。
 - `veloxc --explain <CODE>`：查看编译器错误码（如 `E0308`）的详细说明。
 - `velox-lsp`：语言服务器，为编辑器提供补全、悬停提示与实时诊断。
+- `veloxc <file.vx> --check [--error-format=json]`：极速语法/类型/并发安全检查与结构化 JSON 诊断（面向 AI Agent）。
+
+---
+
+## AI / 机器学习与扩展关键词
+
+- **`tensor` 与机器学习算子**：`tensor [mut] w = [0.1, 0.2, -0.5];` 声明 `[f64]` 张量（支持 `mut` 权重更新）。内置算子包括 `tensor_sum`、`tensor_mean`、`tensor_dot`、`tensor_scale`、`tensor_add`、`tensor_sub`、`tensor_mul`、`tensor_relu`、`tensor_sigmoid`、`tensor_argmax`、`tensor_zeros(n)`（双目算子带维度一致性校验）。
+- **`batch` 自动分批循环**：`batch chunk in dataset size 32 { ... }` 自动按批大小 `N > 0` 切分任意类型列表并迭代。
+- **`cache fn` 函数记忆化**：`cache fn embed(text: str) -> [f64] { ... }` 支持 1–2 个 `i64`/`f64`/`bool`/`str` 参数及任意非 `void` 返回类型的自动缓存。
+- **`bench` 墙钟基准计时**：`bench "forward" { ... }` 基于 `CLOCK_MONOTONIC` 测量单调墙钟耗时（准确反映 `parallel for` 多核加速）。
+- **`retry` 重试控制流**：`retry 3 { ... }` 最多重试 `N` 次，支持 `break` / `continue` 与循环标签（`'outer: retry`）。
+- **`unless` / `until` / `repeat`**：反向条件分支、反向条件循环与定次循环。
+- **内联外部语言块（`python {}`、`sh {}`、`rust {}`、`java {}`）**：`python { ... }` 与 `sh { ... }` 原样保留缩进、`$VAR`、管道与多行脚本，通过子进程安全执行并在退出码非零时触发 Panic。

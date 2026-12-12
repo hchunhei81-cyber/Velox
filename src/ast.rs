@@ -201,6 +201,25 @@ pub enum Stmt {
         count: Expr,
         body: Vec<Stmt>,
     },
+    Bench {
+        label: Expr,
+        body: Vec<Stmt>,
+    },
+    Retry {
+        count: Expr,
+        body: Vec<Stmt>,
+    },
+    Batch {
+        var: String,
+        source: Expr,
+        size: Expr,
+        body: Vec<Stmt>,
+    },
+    TensorDecl {
+        name: String,
+        mutable: bool,
+        values: Expr,
+    },
     ForeignBlock {
         lang: String,
         code: String,
@@ -235,6 +254,7 @@ pub struct FnDef {
     pub vis: Vis,
     pub origin: String,
     pub is_extern: bool, // Marks an FFI function
+    pub cached: bool,
     pub type_params: Vec<GenericParam>,
     pub params: Vec<(String, Ty)>,
     pub default_params: Vec<Option<Expr>>,

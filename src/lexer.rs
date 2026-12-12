@@ -16,9 +16,16 @@ pub enum Tok {
     Unless,
     Until,
     Repeat,
+    Bench,
+    Retry,
+    Batch,
+    Cache,
+    Tensor,
     Python,
     Rust,
     Java,
+    Sh,
+    ForeignCode(String),
     Let,
     Mut,
     Return,
@@ -119,6 +126,124 @@ impl<'a> Lexer<'a> {
     fn peek2(&self) -> u8 {
         *self.src.get(self.pos + 1).unwrap_or(&0)
     }
+
+    fn scan_foreign_body(&mut self, lang: &str) -> Result<String, String> {
+        let body_start = self.pos;
+        let mut depth = 1usize;
+        while self.pos < self.src.len() && depth > 0 {
+            let b = self.peek();
+            if b == 0 {
+                return Err("E0101: NUL byte is not allowed in source".into());
+            }
+            if ((lang == "python" || lang == "sh") && b == b'#')
+                || ((lang == "rust" || lang == "java") && b == b'/' && self.peek2() == b'/')
+            {
+                while self.pos < self.src.len() && self.peek() != b'\n' {
+                    if self.peek() == 0 {
+                        return Err("E0101: NUL byte is not allowed in source".into());
+                    }
+                    self.bump();
+                }
+            } else if (lang == "rust" || lang == "java") && b == b'/' && self.peek2() == b'*' {
+                self.bump();
+                self.bump();
+                while self.pos < self.src.len() {
+                    if self.peek() == 0 {
+                        return Err("E0101: NUL byte is not allowed in source".into());
+                    }
+                    if self.peek() == b'*' && self.peek2() == b'/' {
+                        self.bump();
+                        self.bump();
+                        break;
+                    }
+                    self.bump();
+                }
+            } else if b == b'"' {
+                self.bump();
+                while self.pos < self.src.len() {
+                    let ch = self.peek();
+                    if ch == 0 {
+                        return Err("E0101: NUL byte is not allowed in source".into());
+                    }
+                    self.bump();
+                    if ch == b'\\' && self.pos < self.src.len() {
+                        if self.peek() == 0 {
+                            return Err("E0101: NUL byte is not allowed in source".into());
+                        }
+                        self.bump();
+                    } else if ch == b'"' {
+                        break;
+                    }
+                }
+            } else if (lang == "python" || lang == "sh") && b == b'\'' {
+                self.bump();
+                while self.pos < self.src.len() {
+                    let ch = self.peek();
+                    if ch == 0 {
+                        return Err("E0101: NUL byte is not allowed in source".into());
+                    }
+                    self.bump();
+                    if lang == "python" && ch == b'\\' && self.pos < self.src.len() {
+                        if self.peek() == 0 {
+                            return Err("E0101: NUL byte is not allowed in source".into());
+                        }
+                        self.bump();
+                    } else if ch == b'\'' {
+                        break;
+                    }
+                }
+            } else if b == b'{' {
+                depth += 1;
+                self.bump();
+            } else if b == b'}' {
+                depth -= 1;
+                self.bump();
+            } else {
+                self.bump();
+            }
+        }
+        if depth > 0 {
+            return Err(format!("E0101: unterminated `{} {{ ... }}` block", lang));
+        }
+        let raw = std::str::from_utf8(&self.src[body_start..self.pos - 1])
+            .map_err(|_| "E0101: invalid UTF-8 in foreign block".to_string())?;
+        Ok(Self::dedent_foreign_code(raw))
+    }
+
+    fn dedent_foreign_code(raw: &str) -> String {
+        let mut lines: Vec<&str> = raw.lines().map(|l| l.trim_end_matches('\r')).collect();
+        while lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        if lines.len() == 1 {
+            return lines[0].trim().to_string();
+        }
+        let min_indent = lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.bytes().take_while(|&b| b == b' ').count())
+            .min()
+            .unwrap_or(0);
+        lines
+            .into_iter()
+            .map(|l| {
+                if l.trim().is_empty() {
+                    ""
+                } else if l.len() >= min_indent {
+                    &l[min_indent..]
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
     fn bump(&mut self) -> u8 {
         let c = self.peek();
         if self.pos < self.src.len() {
@@ -212,9 +337,15 @@ impl<'a> Lexer<'a> {
                     "unless" => Tok::Unless,
                     "until" => Tok::Until,
                     "repeat" => Tok::Repeat,
+                    "bench" => Tok::Bench,
+                    "retry" => Tok::Retry,
+                    "batch" => Tok::Batch,
+                    "cache" => Tok::Cache,
+                    "tensor" => Tok::Tensor,
                     "python" => Tok::Python,
                     "rust" => Tok::Rust,
                     "java" => Tok::Java,
+                    "sh" => Tok::Sh,
                     "let" => Tok::Let,
                     "mut" => Tok::Mut,
                     "return" => Tok::Return,
@@ -232,6 +363,13 @@ impl<'a> Lexer<'a> {
                     "export" => Tok::Export,
                     _ => Tok::Ident(s),
                 };
+                let foreign_lang = match &kind {
+                    Tok::Python => Some("python"),
+                    Tok::Rust => Some("rust"),
+                    Tok::Java => Some("java"),
+                    Tok::Sh => Some("sh"),
+                    _ => None,
+                };
                 out.push(SpannedToken {
                     kind,
                     span: Span {
@@ -239,6 +377,42 @@ impl<'a> Lexer<'a> {
                         end: self.pos,
                     },
                 });
+                if let Some(flang) = foreign_lang {
+                    let save = self.pos;
+                    while matches!(self.peek(), b' ' | b'\t' | b'\r' | b'\n') {
+                        self.bump();
+                    }
+                    if self.peek() == b'{' {
+                        let lbrace_pos = self.pos;
+                        self.bump();
+                        out.push(SpannedToken {
+                            kind: Tok::LBrace,
+                            span: Span {
+                                start: lbrace_pos,
+                                end: self.pos,
+                            },
+                        });
+                        let body_start = self.pos;
+                        let code = self.scan_foreign_body(flang)?;
+                        let rbrace_pos = self.pos - 1;
+                        out.push(SpannedToken {
+                            kind: Tok::ForeignCode(code),
+                            span: Span {
+                                start: body_start,
+                                end: rbrace_pos,
+                            },
+                        });
+                        out.push(SpannedToken {
+                            kind: Tok::RBrace,
+                            span: Span {
+                                start: rbrace_pos,
+                                end: self.pos,
+                            },
+                        });
+                    } else {
+                        self.pos = save;
+                    }
+                }
                 continue;
             }
 
