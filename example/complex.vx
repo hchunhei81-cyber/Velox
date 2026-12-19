@@ -694,15 +694,33 @@ fn main() {
     println("Typed capture js -> [i64]:");
     println(d_js[0] + d_js[3]);
 
+    // Parallel for works directly with foreign blocks via the 4-worker warm pool (python & js)
     let mut par_py_sum: i64 = 0;
-    parallel for k in 1..4 {
+    parallel for k in 1..5 {
         let rk = capture python(v: k) -> i64 {
             vx_return(v * v)
         };
         par_py_sum = par_py_sum + rk.unwrap();
     }
-    println("Parallel for capture python sum:");
+    println("Parallel for + python warm pool sum (1^2..4^2):");
     println(par_py_sum);
+
+    let mut par_js_sum: i64 = 0;
+    parallel for k in 1..5 {
+        let rk = capture js(v: k) -> i64 {
+            vx_return(v * 10);
+        };
+        par_js_sum = par_js_sum + rk.unwrap();
+    }
+    println("Parallel for + js warm pool sum (10..40):");
+    println(par_js_sum);
+
+    parallel for k in 0..2 {
+        python(lane: k) {
+            import os
+            print(f"parallel python block lane={os.environ['lane']}")
+        }
+    }
 
     // Contextual identifiers remain valid variable names
     let c: i64 = 1;
