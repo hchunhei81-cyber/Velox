@@ -87,14 +87,17 @@ impl AnalysisDiagnostic {
     }
 }
 
-/// Analyze one Velox source file without generating C or invoking Clang.
-///
-/// This API runs the same lexer, parser and type checker used by `veloxc`.
-/// Local file `import "..."` directives are ignored in this initial single-file API; workspace
-/// import resolution will be added with the language-server implementation.
-pub fn analyze_source(source: &str, origin: &str) -> Result<(), AnalysisDiagnostic> {
-    // Mask local import-directive bytes without changing source length or line endings.
-    // This keeps every token span aligned with the original document.
+fn origin_to_file_path(origin: &str) -> Option<std::path::PathBuf> {
+    let raw = origin.strip_prefix("file://").unwrap_or(origin);
+    let path = std::path::PathBuf::from(raw);
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn mask_local_imports(source: &str) -> String {
     let mut masked = source.as_bytes().to_vec();
     let mut offset = 0usize;
     for line in source.split_inclusive('\n') {
@@ -108,7 +111,103 @@ pub fn analyze_source(source: &str, origin: &str) -> Result<(), AnalysisDiagnost
         }
         offset += line.len();
     }
-    let masked = String::from_utf8(masked).expect("space masking preserves valid UTF-8");
+    String::from_utf8(masked).expect("space masking preserves valid UTF-8")
+}
+
+fn extract_local_vx_imports(source: &str) -> Vec<String> {
+    let mut imports = Vec::new();
+    for line in source.lines() {
+        let content = line.trim_start();
+        if let Some(rest) = content.strip_prefix("import \"") {
+            if let Some(end) = rest.find('"') {
+                let target = &rest[..end];
+                if target.ends_with(".vx") {
+                    imports.push(target.to_string());
+                }
+            }
+        }
+    }
+    imports
+}
+
+fn load_imported_vx_decls(
+    base_dir: &std::path::Path,
+    source: &str,
+    visited: &mut std::collections::HashSet<std::path::PathBuf>,
+    out: &mut ast::Program,
+) {
+    for rel in extract_local_vx_imports(source) {
+        let candidate = base_dir.join(&rel);
+        let canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        if !visited.insert(canonical.clone()) {
+            continue;
+        }
+        let Ok(imp_src) = std::fs::read_to_string(&canonical) else {
+            continue;
+        };
+        if let Some(imp_dir) = canonical.parent() {
+            load_imported_vx_decls(imp_dir, &imp_src, visited, out);
+        }
+        let masked = mask_local_imports(&imp_src);
+        let Ok(tokens) = lexer::Lexer::new(&masked).tokenize_spanned() else {
+            continue;
+        };
+        let Ok(mut imp_prog) = parser::Parser::new_spanned(tokens).program_with_span() else {
+            continue;
+        };
+        let imp_origin = canonical.to_string_lossy().to_string();
+        for f in &mut imp_prog.fns {
+            if f.name == "main" {
+                continue;
+            }
+            f.origin = imp_origin.clone();
+            f.is_extern = false;
+            out.fns.push(f.clone());
+        }
+        for s in &mut imp_prog.structs {
+            s.origin = imp_origin.clone();
+            out.structs.push(s.clone());
+        }
+        for a in &mut imp_prog.type_aliases {
+            a.origin = imp_origin.clone();
+            out.type_aliases.push(a.clone());
+        }
+        for tr in &mut imp_prog.traits {
+            tr.origin = imp_origin.clone();
+            out.traits.push(tr.clone());
+        }
+        for im in &mut imp_prog.impls {
+            im.origin = imp_origin.clone();
+            for m in &mut im.methods {
+                m.origin = imp_origin.clone();
+                m.is_extern = false;
+            }
+            out.impls.push(im.clone());
+        }
+        for en in &mut imp_prog.enums {
+            en.origin = imp_origin.clone();
+            out.enums.push(en.clone());
+        }
+        for st in &mut imp_prog.statics {
+            st.origin = imp_origin.clone();
+            out.statics.push(st.clone());
+        }
+        for si in imp_prog.std_imports {
+            if !out.std_imports.contains(&si) {
+                out.std_imports.push(si);
+            }
+        }
+    }
+}
+
+/// Analyze one Velox source file without generating C or invoking Clang.
+///
+/// This API runs the same lexer, parser and type checker used by `veloxc`.
+/// When `origin` points to an existing local `.vx` file (or `file://` URI),
+/// local `import "...vx";` declarations are loaded recursively so cross-file
+/// symbols resolve cleanly in `velox-lsp`.
+pub fn analyze_source(source: &str, origin: &str) -> Result<(), AnalysisDiagnostic> {
+    let masked = mask_local_imports(source);
 
     let tokens = lexer::Lexer::new(&masked)
         .tokenize_spanned()
@@ -147,6 +246,18 @@ pub fn analyze_source(source: &str, origin: &str) -> Result<(), AnalysisDiagnost
     }
     for t in &mut program.tests {
         t.origin = origin.to_string();
+    }
+
+    if let Some(file_path) = origin_to_file_path(origin) {
+        if let Some(base_dir) = file_path.parent() {
+            let mut visited = std::collections::HashSet::new();
+            if let Ok(canon) = std::fs::canonicalize(&file_path) {
+                visited.insert(canon);
+            } else {
+                visited.insert(file_path.clone());
+            }
+            load_imported_vx_decls(base_dir, source, &mut visited, &mut program);
+        }
     }
 
     let mut checker = types::Checker::new();
