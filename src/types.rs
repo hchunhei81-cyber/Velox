@@ -5184,6 +5184,7 @@ impl Checker {
                 }
                 // Project 43: File System Library
                 if n == "fs_read" {
+                    self.require_std("fs", "fs_read")?;
                     if args.len() != 1 || args[0].name.is_some() || args[0].spread {
                         return Err("E0308: `fs_read` expects 1 positional str argument".into());
                     }
@@ -5201,6 +5202,7 @@ impl Checker {
                     return Ok(Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)));
                 }
                 if n == "fs_write" {
+                    self.require_std("fs", "fs_write")?;
                     if self.tx_depth.get() > 0 {
                         return Err(
                             "E0505: `fs_write` is not allowed inside `transaction` (cannot be rolled back)"
@@ -5235,6 +5237,7 @@ impl Checker {
                     return Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::Str)));
                 }
                 if matches!(n.as_str(), "fs_exists" | "fs_remove" | "fs_mkdir") {
+                    self.require_std("fs", n)?;
                     if matches!(n.as_str(), "fs_remove" | "fs_mkdir")
                         && (self.in_pure.get()
                             || self.policy.deny_fs_write

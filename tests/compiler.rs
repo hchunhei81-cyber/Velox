@@ -2798,6 +2798,7 @@ fn test_math_and_random_stdlib() {
 fn test_fs_json_and_format_stdlib() {
     let out = Case::new(
         r#"
+        import std.fs;
         fn main() -> void {
             let path = "/tmp/velox_test_43.json";
             let payload = json_stringify_kv("name", "Velox");
@@ -2823,7 +2824,7 @@ fn test_fs_json_and_format_stdlib() {
         "Hello Velox!\nnum=42 flag=true\n"
     );
 
-    let err1 = Case::new("fn main() -> void { let x = fs_read(123); }").compile();
+    let err1 = Case::new("import std.fs; fn main() -> void { let x = fs_read(123); }").compile();
     assert!(!err1.status.success() && String::from_utf8_lossy(&err1.stderr).contains("E0308"));
     let err2 = Case::new("fn main() -> void { let x = format(123); }").compile();
     assert!(!err2.status.success() && String::from_utf8_lossy(&err2.stderr).contains("E0308"));

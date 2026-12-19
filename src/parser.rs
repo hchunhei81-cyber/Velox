@@ -484,6 +484,7 @@ impl Parser {
                             "safety",
                             "math",
                             "io",
+                            "fs",
                             "collections",
                             "bench",
                         ];

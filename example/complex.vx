@@ -7,6 +7,7 @@ import std.ml;
 import std.safety;
 import std.math;
 import std.io;
+import std.fs;
 import std.collections;
 import std.bench;
 
@@ -729,16 +730,30 @@ fn main() {
     }
 
     cpp {
-        std::cout << "C++ block compiled and executed" << std::endl;
+        long long fib_a = 0, fib_b = 1;
+        for (int i = 0; i < 20; ++i) { long long t = fib_a + fib_b; fib_a = fib_b; fib_b = t; }
+        std::cout << "C++ fib(20) = " << fib_a << std::endl;
     }
 
     go {
-        fmt.Println("Go block compiled and executed")
+        sum := 0
+        for i := 1; i <= 100; i++ { sum += i * i }
+        fmt.Println("Go sum_sq(1..100) =", sum)
     }
 
     rust {
-        let value: i32 = 41 + 1;
-        println!("Rust block compiled and executed: {}", value);
+        fn is_prime(n: i64) -> bool {
+            if n < 2 { return false; }
+            let mut d = 2;
+            while d * d <= n {
+                if n % d == 0 { return false; }
+                d += 1;
+            }
+            true
+        }
+        let prime_sum: i64 = (2..=100).filter(|&x| is_prime(x)).sum();
+        assert_eq!(prime_sum, 1060);
+        println!("Rust prime_sum(2..=100) = {}", prime_sum);
     }
 
     // java {}, lua {}, r {}, and julia {} are supported when their runtimes/JDK are installed.
@@ -781,6 +796,18 @@ fn main() {
     }
     println("Checkpoint + shape annotations:");
     println(ckpt_sum);
+
+    let fs_path = "/tmp/velox_complex_fs_demo.txt";
+    let _fs_w = fs_write(fs_path, "velox-fs-ok");
+    if fs_exists(fs_path) {
+        let fs_data: str = match fs_read(fs_path) {
+            Ok(data) => data,
+            Err(e) => e,
+        };
+        println("std.fs roundtrip:");
+        println(fs_data);
+        let _fs_rm = fs_remove(fs_path);
+    }
 
     println("=== ANALYSIS COMPLETE ===");
 }
