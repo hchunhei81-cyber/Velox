@@ -4236,3 +4236,305 @@ fn main() -> void {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "8\n0.6875\n");
 }
+
+#[test]
+fn test_e0313_rejects_aliased_mut_and_shared_borrows() {
+    let dup_mut = Case::new(
+        r#"
+fn take_two(a: &mut i64, b: &mut i64) -> i64 { return *a + *b; }
+fn main() -> void {
+    let mut x: i64 = 1;
+    let _r = take_two(&mut x, &mut x);
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !dup_mut.status.success() && stderr(&dup_mut).contains("E0313"),
+        "expected E0313 for duplicate &mut, got: {}",
+        stderr(&dup_mut)
+    );
+
+    let mixed = Case::new(
+        r#"
+fn mix(a: &i64, b: &mut i64) -> i64 { return *a + *b; }
+fn main() -> void {
+    let mut x: i64 = 1;
+    let _r = mix(&x, &mut x);
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !mixed.status.success() && stderr(&mixed).contains("E0313"),
+        "expected E0313 for &x + &mut x, got: {}",
+        stderr(&mixed)
+    );
+
+    let proj = Case::new(
+        r#"
+struct User { age: i64 }
+fn clash(u: &mut User, a: &mut i64) -> i64 { return *a; }
+fn main() -> void {
+    let mut u = User { age: 20 };
+    let _r = clash(&mut u, &mut u.age);
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !proj.status.success() && stderr(&proj).contains("E0313"),
+        "expected E0313 for projection aliasing, got: {}",
+        stderr(&proj)
+    );
+
+    let nested = Case::new(
+        r#"
+fn mix(a: &mut i64, b: &i64) -> i64 { return *a + *b; }
+fn main() -> void {
+    let mut x: i64 = 1;
+    let y: i64 = 2;
+    let _r = mix(&mut x, true ? &x : &y);
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !nested.status.success() && stderr(&nested).contains("E0313"),
+        "expected E0313 for nested ternary borrow, got: {}",
+        stderr(&nested)
+    );
+
+    let recv = Case::new(
+        r#"
+struct Boxed { v: i64 }
+impl Boxed {
+    fn take(self, other: &mut Boxed) -> i64 { return self.v + other.v; }
+}
+fn main() -> void {
+    let mut b = Boxed { v: 1 };
+    let _r = b.take(&mut b);
+}
+"#,
+    )
+    .compile();
+    assert!(
+        !recv.status.success() && stderr(&recv).contains("E0313"),
+        "expected E0313 for method receiver borrow conflict, got: {}",
+        stderr(&recv)
+    );
+}
+
+#[test]
+fn test_std_net_crypto_env_scope_and_measure() {
+    let out = Case::new(
+        r#"
+import std.net;
+import std.crypto;
+import std.env;
+import std.bench;
+
+fn main() -> void {
+    scope {
+        measure "stdlib-check" {
+            println(url_encode("a b+c"));
+            println(hash_fnv1a("velox") != 0);
+            println(str_len(env_get("VELOX_DEFINITELY_UNSET_KEY")));
+        }
+    }
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("a%20b%2Bc\ntrue\n0\n"), "got: {s}");
+    assert!(s.contains("[bench] stdlib-check:"), "got: {s}");
+
+    let missing_env = Case::new("fn main() -> void { let _x = env_get(\"HOME\"); }").compile();
+    assert!(
+        !missing_env.status.success() && stderr(&missing_env).contains("E0504"),
+        "expected E0504, got: {}",
+        stderr(&missing_env)
+    );
+}
+
+#[test]
+fn test_std_time_str_path_regex_uuid_base64_os_and_dbg() {
+    let out = Case::new(
+        r#"
+import std.time;
+import std.str;
+import std.path;
+import std.regex;
+import std.uuid;
+import std.base64;
+import std.os;
+
+fn main() -> void {
+    println(time_unix_ms() > 0);
+    println(str_trim("  hi  "));
+    println(path_basename("/a/b/file.vx"));
+    println(regex_match("^[a-z]+-[0-9]+$", "velox-2"));
+    println(regex_match("^[0-9]+$", "abc"));
+    println(str_len(uuid_v4()));
+    println(base64_encode("Velox"));
+    println(str_len(os_name()) > 0);
+    let d = dbg(6 * 7);
+    println(d);
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert_eq!(
+        s,
+        "true\nhi\nfile.vx\ntrue\nfalse\n36\nVmVsb3g=\ntrue\n[dbg] 42\n42\n"
+    );
+
+    let missing_regex =
+        Case::new("fn main() -> void { let _m = regex_match(\"a\", \"a\"); }").compile();
+    assert!(
+        !missing_regex.status.success() && stderr(&missing_regex).contains("E0504"),
+        "expected E0504, got: {}",
+        stderr(&missing_regex)
+    );
+}
+
+#[test]
+fn test_10x10_stdlib_modules() {
+    let out = Case::new(
+        r#"
+import std.str;
+import std.path;
+import std.base64;
+import std.net;
+import std.time;
+import std.env;
+import std.os;
+import std.crypto;
+import std.regex;
+import std.uuid;
+
+fn main() -> void {
+    // std.str
+    assert(str_eq(str_trim_start("  ab"), "ab"));
+    assert(str_eq(str_trim_end("ab  "), "ab"));
+    assert(str_eq(str_upper("ab"), "AB"));
+    assert(str_eq(str_lower("AB"), "ab"));
+    assert(str_starts_with("velox", "ve"));
+    assert(str_ends_with("velox", "ox"));
+    assert(str_contains("velox", "elo"));
+    assert(str_eq(str_replace("a-b-c", "-", "_"), "a_b_c"));
+    assert(str_eq(str_repeat("ab", 3), "ababab"));
+
+    // std.path
+    assert(str_eq(path_dirname("/a/b/c.vx"), "/a/b"));
+    assert(str_eq(path_ext("/a/b/c.vx"), "vx"));
+    assert(str_eq(path_stem("/a/b/c.vx"), "c"));
+    assert(str_eq(path_join("/a/b", "c.vx"), "/a/b/c.vx"));
+    assert(path_is_abs("/a"));
+    assert(path_is_rel("a/b"));
+    assert(path_has_ext("c.vx", "vx"));
+    assert(str_eq(path_normalize("/a//b///c/"), "/a/b/c"));
+    assert(str_eq(path_with_ext("/a/b.txt", "md"), "/a/b.md"));
+
+    // std.base64
+    let b64 = base64_encode("Velox");
+    assert(str_eq(base64_decode(b64), "Velox"));
+    assert(str_eq(base64_url_decode(base64_url_encode("a+b/c")), "a+b/c"));
+    assert(base64_is_valid(b64));
+    assert(base64_encoded_len(5) == 8);
+    assert(base64_decoded_len(b64) == 5);
+    assert(str_eq(base64_encode_nopad("f"), "Zg"));
+    assert(str_eq(hex_decode(hex_encode("hi")), "hi"));
+
+    // std.net
+    assert(str_eq(url_decode(url_encode("a b+c")), "a b+c"));
+    assert(str_eq(url_scheme("https://example.com:8443/p?q=1"), "https"));
+    assert(str_eq(url_host("https://example.com:8443/p?q=1"), "example.com"));
+    assert(url_port("https://example.com:8443/p?q=1") == 8443);
+    assert(str_eq(url_path("https://example.com:8443/p?q=1"), "/p"));
+    assert(str_eq(url_query("https://example.com:8443/p?q=1"), "q=1"));
+    assert(url_is_http("http://x"));
+    assert(url_is_https("https://x"));
+    assert(net_is_ipv4("192.168.1.1"));
+    assert(!net_is_ipv4("999.1.1.1"));
+
+    // std.time
+    assert(time_unix_sec() > 0);
+    assert(time_unix_ns() > 0);
+    let m0 = time_mono_ms();
+    assert(time_mono_ns() > 0);
+    time_sleep_ms(1);
+    assert(time_elapsed_ms(m0) >= 0);
+    assert(time_is_leap_year(2024));
+    assert(!time_is_leap_year(2023));
+    assert(time_days_in_month(2024, 2) == 29);
+    assert(time_current_year() >= 2024);
+
+    // std.env
+    assert(env_set("VX_TMP_TEST_KEY", "ok"));
+    assert(env_has("VX_TMP_TEST_KEY"));
+    assert(env_is_set_nonempty("VX_TMP_TEST_KEY"));
+    assert(str_eq(env_get_or("VX_TMP_TEST_KEY", "no"), "ok"));
+    assert(env_unset("VX_TMP_TEST_KEY"));
+    assert(str_eq(env_get_or("VX_TMP_TEST_KEY", "fallback"), "fallback"));
+    assert(str_len(env_tmp_dir()) > 0);
+    assert(str_len(env_path()) > 0);
+    let _h = env_home();
+    let _u = env_user();
+
+    // std.os
+    assert(str_len(os_arch()) > 0);
+    assert(os_pid() > 0);
+    assert(os_ppid() > 0);
+    assert(os_uid() >= 0);
+    assert(os_gid() >= 0);
+    assert(str_len(os_cwd()) > 0);
+    assert(str_len(os_hostname()) > 0);
+    assert(os_cpu_count() >= 1);
+    assert(os_is_unix());
+
+    // std.crypto
+    assert(str_len(hash_fnv1a_hex("velox")) == 16);
+    assert(hash_djb2("velox") != 0);
+    assert(hash_sdbm("velox") != 0);
+    assert(hash_crc32("velox") != 0);
+    assert(str_len(hash_crc32_hex("velox")) == 8);
+    assert(crypto_const_eq("abc", "abc"));
+    assert(!crypto_const_eq("abc", "abd"));
+    assert(str_eq(crypto_xor(crypto_xor("hi", 7), 7), "hi"));
+    assert(crypto_is_hex("deadbeef"));
+    assert(crypto_rand_u64() != crypto_rand_u64());
+
+    // std.regex
+    assert(regex_match_icase("^velox$", "VELOX"));
+    assert(regex_is_valid("^[a-z]+$"));
+    assert(regex_find_pos("[0-9]+", "abc123def") == 3);
+    assert(regex_find_end("[0-9]+", "abc123def") == 6);
+    assert(regex_count("[0-9]+", "a1 b22 c333") == 3);
+    assert(regex_is_email("a@b.com"));
+    assert(regex_is_digits("12345"));
+    assert(regex_is_alpha("Velox"));
+    assert(regex_is_alnum("Velox2"));
+
+    // std.uuid
+    let id = uuid_v4();
+    assert(uuid_is_valid(id));
+    assert(uuid_version(id) == 4);
+    assert(uuid_variant(id) == 1);
+    assert(uuid_is_nil(uuid_nil()));
+    assert(uuid_is_valid(uuid_max()));
+    assert(str_len(uuid_compact(id)) == 32);
+    assert(str_eq(uuid_lower(uuid_upper(id)), id));
+
+    println("ALL_100_STDLIB_OK");
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "ALL_100_STDLIB_OK\n");
+}

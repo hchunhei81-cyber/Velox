@@ -4575,6 +4575,22 @@ impl Checker {
                 }
             }
             Expr::MethodCall(receiver, method, args) => {
+                // E0313: Check receiver root against explicit `&mut` / `&` borrows in method args.
+                if let Some(recv_root) = extract_root_var(receiver) {
+                    let mut mut_b = Vec::new();
+                    let mut imm_b = Vec::new();
+                    for a in args.iter() {
+                        collect_arg_borrows(a, &mut mut_b, &mut imm_b);
+                    }
+                    for (name, sp) in &mut_b {
+                        if *name == recv_root {
+                            self.mark_error_span(*sp);
+                            return Err(format!(
+                                "E0313: cannot borrow `{name}` as mutable while it is also used as method receiver `{method}`"
+                            ));
+                        }
+                    }
+                }
                 let recv_ty = self.check_expr(receiver, env, origin)?;
                 let target_key = match &recv_ty {
                     Ty::Struct(n) | Ty::Enum(n) => Some(n.clone()),
@@ -4801,6 +4817,40 @@ impl Checker {
                 self.check_expr_expected(e, env, origin, expected, fn_ret)
             }
             Expr::Call(n, args) => {
+                // E0313: Simplified Rust-style exclusive borrow check with root-var projection
+                // stripping (Field/OptField/Index) and shallow recursive walk (Ternary/Tuple/etc.).
+                {
+                    let mut mut_borrows = std::collections::HashSet::new();
+                    let mut imm_borrows = std::collections::HashSet::new();
+                    for a in args.iter() {
+                        let mut mut_b = Vec::new();
+                        let mut imm_b = Vec::new();
+                        collect_arg_borrows(&a.value, &mut mut_b, &mut imm_b);
+                        for (vname, sp) in mut_b {
+                            if !mut_borrows.insert(vname) {
+                                self.mark_error_span(sp);
+                                return Err(format!(
+                                    "E0313: cannot borrow `{vname}` as mutable more than once in the same call"
+                                ));
+                            }
+                            if imm_borrows.contains(vname) {
+                                self.mark_error_span(sp);
+                                return Err(format!(
+                                    "E0313: cannot borrow `{vname}` as mutable because it is also borrowed as immutable in the same call"
+                                ));
+                            }
+                        }
+                        for (vname, sp) in imm_b {
+                            if mut_borrows.contains(vname) {
+                                self.mark_error_span(sp);
+                                return Err(format!(
+                                    "E0313: cannot borrow `{vname}` as immutable because it is also borrowed as mutable in the same call"
+                                ));
+                            }
+                            imm_borrows.insert(vname);
+                        }
+                    }
+                }
                 if self.in_pure.get()
                     && matches!(
                         n.as_str(),
@@ -5283,6 +5333,195 @@ impl Checker {
                         return Err("E0308: `rand_float` expects 0 arguments".into());
                     }
                     return Ok(Ty::F64);
+                }
+                // Velox 2.2 table-driven standard library (10 modules x 10 functions)
+                if let Some((module, param_tys, ret_ty)) = lookup_stdlib_builtin(n) {
+                    self.require_std(module, n)?;
+                    if args.len() != param_tys.len()
+                        || args.iter().any(|a| a.name.is_some() || a.spread)
+                    {
+                        return Err(format!(
+                            "E0402: `{n}` expects {} positional arguments",
+                            param_tys.len()
+                        ));
+                    }
+                    for (a, exp) in args.iter_mut().zip(param_tys.iter()) {
+                        let got =
+                            self.check_expr_expected(&mut a.value, env, origin, Some(exp), fn_ret)?;
+                        if got != *exp {
+                            self.mark_error_span(expr_span(&a.value));
+                            return Err(format!(
+                                "E0308: `{n}` argument expected {:?}, got {:?}",
+                                exp, got
+                            ));
+                        }
+                    }
+                    return Ok(ret_ty);
+                }
+                // Velox 2.1+ standard library builtins: std.time, std.str, std.path, std.regex, std.uuid, std.base64, std.os, dbg
+                if n == "time_unix_ms" {
+                    self.require_std("time", "time_unix_ms")?;
+                    if !args.is_empty() {
+                        return Err("E0402: `time_unix_ms` expects 0 arguments".into());
+                    }
+                    return Ok(Ty::I64);
+                }
+                if n == "str_trim" {
+                    self.require_std("str", "str_trim")?;
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0402: `str_trim` expects 1 positional str argument".into());
+                    }
+                    if self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::Str),
+                        fn_ret,
+                    )? != Ty::Str
+                    {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `str_trim` input must be str".into());
+                    }
+                    return Ok(Ty::Str);
+                }
+                if n == "path_basename" {
+                    self.require_std("path", "path_basename")?;
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(
+                            "E0402: `path_basename` expects 1 positional str argument".into()
+                        );
+                    }
+                    if self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::Str),
+                        fn_ret,
+                    )? != Ty::Str
+                    {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `path_basename` input must be str".into());
+                    }
+                    return Ok(Ty::Str);
+                }
+                if n == "regex_match" {
+                    self.require_std("regex", "regex_match")?;
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err(
+                            "E0402: `regex_match` expects 2 positional str arguments (pattern, text)"
+                                .into(),
+                        );
+                    }
+                    for a in args.iter_mut() {
+                        if self.check_expr_expected(
+                            &mut a.value,
+                            env,
+                            origin,
+                            Some(&Ty::Str),
+                            fn_ret,
+                        )? != Ty::Str
+                        {
+                            self.mark_error_span(expr_span(&a.value));
+                            return Err("E0308: `regex_match` arguments must be str".into());
+                        }
+                    }
+                    return Ok(Ty::Bool);
+                }
+                if n == "uuid_v4" {
+                    self.require_std("uuid", "uuid_v4")?;
+                    if !args.is_empty() {
+                        return Err("E0402: `uuid_v4` expects 0 arguments".into());
+                    }
+                    return Ok(Ty::Str);
+                }
+                if n == "base64_encode" {
+                    self.require_std("base64", "base64_encode")?;
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(
+                            "E0402: `base64_encode` expects 1 positional str argument".into()
+                        );
+                    }
+                    if self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::Str),
+                        fn_ret,
+                    )? != Ty::Str
+                    {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `base64_encode` input must be str".into());
+                    }
+                    return Ok(Ty::Str);
+                }
+                if n == "os_name" {
+                    self.require_std("os", "os_name")?;
+                    if !args.is_empty() {
+                        return Err("E0402: `os_name` expects 0 arguments".into());
+                    }
+                    return Ok(Ty::Str);
+                }
+                if n == "dbg" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0402: `dbg` expects 1 positional argument".into());
+                    }
+                    let t = self.check_expr(&mut args[0].value, env, origin)?;
+                    return Ok(t);
+                }
+                // Velox 2.1+ standard library builtins: std.env, std.crypto, std.net
+                if n == "env_get" {
+                    self.require_std("env", "env_get")?;
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0402: `env_get` expects 1 positional str argument".into());
+                    }
+                    if self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::Str),
+                        fn_ret,
+                    )? != Ty::Str
+                    {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `env_get` key must be str".into());
+                    }
+                    return Ok(Ty::Str);
+                }
+                if n == "hash_fnv1a" {
+                    self.require_std("crypto", "hash_fnv1a")?;
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0402: `hash_fnv1a` expects 1 positional str argument".into());
+                    }
+                    if self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::Str),
+                        fn_ret,
+                    )? != Ty::Str
+                    {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `hash_fnv1a` input must be str".into());
+                    }
+                    return Ok(Ty::I64);
+                }
+                if n == "url_encode" {
+                    self.require_std("net", "url_encode")?;
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err("E0402: `url_encode` expects 1 positional str argument".into());
+                    }
+                    if self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::Str),
+                        fn_ret,
+                    )? != Ty::Str
+                    {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err("E0308: `url_encode` input must be str".into());
+                    }
+                    return Ok(Ty::Str);
                 }
                 // Project 43: File System Library
                 if n == "fs_read" {
@@ -5906,6 +6145,133 @@ fn types_compatible(expected: &Ty, actual: &Ty) -> bool {
             (expected, actual),
             (Ty::Option(_), Ty::Option(inner)) if **inner == Ty::Void
         )
+}
+
+fn extract_root_var(expr: &Expr) -> Option<&str> {
+    match strip_located(expr) {
+        Expr::Var(name) => Some(name.as_str()),
+        Expr::Field(base, _)
+        | Expr::OptField(base, _)
+        | Expr::Index(base, _)
+        | Expr::Ref(base)
+        | Expr::MutRef(base) => extract_root_var(base),
+        _ => None,
+    }
+}
+
+fn collect_arg_borrows<'a>(
+    expr: &'a Expr,
+    mut_b: &mut Vec<(&'a str, Option<Span>)>,
+    imm_b: &mut Vec<(&'a str, Option<Span>)>,
+) {
+    match strip_located(expr) {
+        Expr::MutRef(inner) => {
+            if let Some(root) = extract_root_var(inner) {
+                mut_b.push((root, expr_span(expr)));
+            }
+        }
+        Expr::Ref(inner) => {
+            if let Some(root) = extract_root_var(inner) {
+                imm_b.push((root, expr_span(expr)));
+            }
+        }
+        Expr::Ternary(c, y, n) => {
+            collect_arg_borrows(c, mut_b, imm_b);
+            collect_arg_borrows(y, mut_b, imm_b);
+            collect_arg_borrows(n, mut_b, imm_b);
+        }
+        Expr::NullCoalesce(l, r) | Expr::Bin(l, _, r) => {
+            collect_arg_borrows(l, mut_b, imm_b);
+            collect_arg_borrows(r, mut_b, imm_b);
+        }
+        Expr::Neg(x) | Expr::Not(x) | Expr::Spread(x) => {
+            collect_arg_borrows(x, mut_b, imm_b);
+        }
+        Expr::Tuple(items) | Expr::Array(items) => {
+            for it in items {
+                collect_arg_borrows(it, mut_b, imm_b);
+            }
+        }
+        Expr::Match(scrut, arms) => {
+            collect_arg_borrows(scrut, mut_b, imm_b);
+            for arm in arms {
+                collect_arg_borrows(&arm.value, mut_b, imm_b);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn lookup_stdlib_builtin(name: &str) -> Option<(&'static str, &'static [Ty], Ty)> {
+    use Ty::{Bool, Str, Void, I64};
+    const S1: &[Ty] = &[Str];
+    const S2: &[Ty] = &[Str, Str];
+    const S3: &[Ty] = &[Str, Str, Str];
+    const SI: &[Ty] = &[Str, I64];
+    const I1: &[Ty] = &[I64];
+    const I2: &[Ty] = &[I64, I64];
+    const E0: &[Ty] = &[];
+    let row: (&'static str, &'static [Ty], Ty) = match name {
+        // std.str (9 new + str_trim)
+        "str_trim_start" | "str_trim_end" | "str_upper" | "str_lower" => ("str", S1, Str),
+        "str_starts_with" | "str_ends_with" | "str_contains" => ("str", S2, Bool),
+        "str_replace" => ("str", S3, Str),
+        "str_repeat" => ("str", SI, Str),
+        // std.path (9 new + path_basename)
+        "path_dirname" | "path_ext" | "path_stem" | "path_normalize" => ("path", S1, Str),
+        "path_join" | "path_with_ext" => ("path", S2, Str),
+        "path_is_abs" | "path_is_rel" => ("path", S1, Bool),
+        "path_has_ext" => ("path", S2, Bool),
+        // std.base64 (9 new + base64_encode)
+        "base64_decode"
+        | "base64_url_encode"
+        | "base64_url_decode"
+        | "base64_encode_nopad"
+        | "hex_encode"
+        | "hex_decode" => ("base64", S1, Str),
+        "base64_is_valid" => ("base64", S1, Bool),
+        "base64_encoded_len" => ("base64", I1, I64),
+        "base64_decoded_len" => ("base64", S1, I64),
+        // std.net (9 new + url_encode)
+        "url_decode" | "url_scheme" | "url_host" | "url_path" | "url_query" => ("net", S1, Str),
+        "url_port" => ("net", S1, I64),
+        "url_is_http" | "url_is_https" | "net_is_ipv4" => ("net", S1, Bool),
+        // std.time (9 new + time_unix_ms)
+        "time_unix_sec" | "time_unix_ns" | "time_mono_ms" | "time_mono_ns"
+        | "time_current_year" => ("time", E0, I64),
+        "time_sleep_ms" => ("time", I1, Void),
+        "time_is_leap_year" => ("time", I1, Bool),
+        "time_days_in_month" => ("time", I2, I64),
+        "time_elapsed_ms" => ("time", I1, I64),
+        // std.env (9 new + env_get)
+        "env_get_or" => ("env", S2, Str),
+        "env_has" | "env_unset" | "env_is_set_nonempty" => ("env", S1, Bool),
+        "env_set" => ("env", S2, Bool),
+        "env_home" | "env_tmp_dir" | "env_user" | "env_path" => ("env", E0, Str),
+        // std.os (9 new + os_name)
+        "os_arch" | "os_cwd" | "os_hostname" => ("os", E0, Str),
+        "os_pid" | "os_ppid" | "os_uid" | "os_gid" | "os_cpu_count" => ("os", E0, I64),
+        "os_is_unix" => ("os", E0, Bool),
+        // std.crypto (9 new + hash_fnv1a)
+        "hash_fnv1a_hex" | "hash_crc32_hex" => ("crypto", S1, Str),
+        "hash_djb2" | "hash_sdbm" | "hash_crc32" => ("crypto", S1, I64),
+        "crypto_const_eq" => ("crypto", S2, Bool),
+        "crypto_xor" => ("crypto", SI, Str),
+        "crypto_is_hex" => ("crypto", S1, Bool),
+        "crypto_rand_u64" => ("crypto", E0, I64),
+        // std.regex (9 new + regex_match)
+        "regex_match_icase" => ("regex", S2, Bool),
+        "regex_is_valid" | "regex_is_email" | "regex_is_digits" | "regex_is_alpha"
+        | "regex_is_alnum" => ("regex", S1, Bool),
+        "regex_find_pos" | "regex_find_end" | "regex_count" => ("regex", S2, I64),
+        // std.uuid (9 new + uuid_v4)
+        "uuid_nil" | "uuid_max" => ("uuid", E0, Str),
+        "uuid_is_valid" | "uuid_is_nil" => ("uuid", S1, Bool),
+        "uuid_version" | "uuid_variant" => ("uuid", S1, I64),
+        "uuid_compact" | "uuid_upper" | "uuid_lower" => ("uuid", S1, Str),
+        _ => return None,
+    };
+    Some(row)
 }
 
 impl Default for Checker {

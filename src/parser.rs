@@ -507,6 +507,16 @@ impl Parser {
                             "math",
                             "io",
                             "fs",
+                            "net",
+                            "crypto",
+                            "env",
+                            "time",
+                            "str",
+                            "path",
+                            "regex",
+                            "uuid",
+                            "base64",
+                            "os",
                             "collections",
                             "bench",
                         ];
@@ -1439,6 +1449,26 @@ impl Parser {
                 self.bump();
                 let body = self.block()?;
                 Ok(Stmt::Once(body))
+            }
+            Tok::Ident(kw)
+                if kw == "scope"
+                    && self.toks.get(self.pos + 1).map(|t| &t.kind) == Some(&Tok::LBrace) =>
+            {
+                self.bump();
+                let body = self.block()?;
+                Ok(Stmt::If(Expr::Bool(true), body, Vec::new()))
+            }
+            Tok::Ident(kw)
+                if kw == "measure"
+                    && matches!(
+                        self.toks.get(self.pos + 1).map(|t| &t.kind),
+                        Some(Tok::Str(_))
+                    ) =>
+            {
+                self.bump();
+                let label = self.expr()?;
+                let body = self.block()?;
+                Ok(Stmt::Bench { label, body })
             }
             Tok::Ident(kw)
                 if kw == "checkpoint"

@@ -8,6 +8,16 @@ import std.safety;
 import std.math;
 import std.io;
 import std.fs;
+import std.net;
+import std.crypto;
+import std.env;
+import std.time;
+import std.str;
+import std.path;
+import std.regex;
+import std.uuid;
+import std.base64;
+import std.os;
 import std.collections;
 import std.bench;
 
@@ -846,6 +856,51 @@ fn main() {
         println("std.fs roundtrip:");
         println(fs_data);
         let _fs_rm = fs_remove(fs_path);
+    }
+
+    scope {
+        measure "new-stdlib-showcase" {
+            let encoded = url_encode("hello velox 2.1!");
+            println("std.net url_encode:");
+            println(encoded);
+            let digest = hash_fnv1a("velox");
+            println("std.crypto hash_fnv1a:");
+            println(digest);
+            let home_val = env_get("VELOX_MISSING_ENV_DEMO");
+            println("std.env env_get (empty if unset):");
+            println(str_len(home_val));
+            println("std.time time_unix_ms (> 0):");
+            println(time_unix_ms() > 0);
+            println("std.str str_trim:");
+            println(str_trim("  velox trimmed  "));
+            println("std.path path_basename:");
+            println(path_basename("/Users/otis/Velox/example/complex.vx"));
+            println("std.regex regex_match:");
+            println(regex_match("^velox-[0-9]+\\.[0-9]+$", "velox-2.1"));
+            println("std.uuid uuid_v4:");
+            println(uuid_v4());
+            println("std.base64 base64_encode:");
+            println(base64_encode("Velox"));
+            println("std.base64 base64_decode / hex:");
+            println(base64_decode("VmVsb3g="));
+            println(hex_decode(hex_encode("vx")));
+            println("std.str / std.path expanded:");
+            println(str_replace(str_upper("hello velox"), "VELOX", "2.2"));
+            println(path_with_ext(path_join("/tmp/vx", "demo.txt"), "vx"));
+            println("std.net parsed URL:");
+            println(url_host("https://velox.dev:8443/docs?v=2"));
+            println(url_port("https://velox.dev:8443/docs?v=2"));
+            println(net_is_ipv4("127.0.0.1"));
+            println("std.time / std.os / std.crypto / std.regex / std.uuid:");
+            println(time_is_leap_year(2024));
+            println(os_arch());
+            println(hash_crc32_hex("velox"));
+            println(regex_is_email("dev@velox.org"));
+            println(uuid_version(uuid_v4()));
+            println("std.os os_name:");
+            println(os_name());
+            let _dbg_val = dbg(21 * 2);
+        }
     }
 
     println("=== ANALYSIS COMPLETE ===");

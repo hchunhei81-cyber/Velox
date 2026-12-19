@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.2.0] - 2026-12-19
+
+### 10 × 10 Standard Library Expansion (100 Functions)
+- Added `src/codegen/stdlib_rt.c` and table-driven `lookup_stdlib_builtin` / `stdlib_builtin_ret_ty` to provide **10 real, `E0504`-gated functions** in each of 10 standard libraries:
+  - `std.str`, `std.path`, `std.base64`, `std.net`, `std.time`, `std.env`, `std.os`, `std.crypto`, `std.regex`, `std.uuid`
+- Added core debugging helper `dbg(expr) -> T` and contextual keywords `scope { ... }` and `measure "<label>" { ... }`.
+
+### Ownership / Exclusive Borrow Checking (`E0313`)
+- Added simplified Rust-style exclusive borrow checking (`E0313`) with root-variable projection stripping (`Field`/`OptField`/`Index`), shallow recursive argument walk (`Ternary`/`Tuple`/`Array`/`Match`/etc.), and `MethodCall` receiver checks.
+- Embedded `docs/errors/E0313.md` into `veloxc --explain E0313` and aligned `docs/errors/README.md` (`E0314` reserved for future Move errors).
+
+### Showcase & Tests
+- Updated `example/complex.vx` to highlight `parallel for` with `python {}` / `js {}` warm pools and the expanded 10×10 standard library.
+- Added `test_e0313_rejects_aliased_mut_and_shared_borrows`, `test_std_net_crypto_env_scope_and_measure`, `test_std_time_str_path_regex_uuid_base64_os_and_dbg`, and `test_10x10_stdlib_modules` (121/121 compiler tests passing).
+
 ## [2.1.0] - 2026-12-19
 
 ### Feature Deepening & Performance

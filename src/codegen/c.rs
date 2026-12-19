@@ -131,6 +131,11 @@ impl CEmitter {
         self.out.push_str(
             "static __attribute__((unused)) int velox_memo_fresh(const char *p) { struct stat _ms; if (stat(p, &_ms) != 0) return 0; const char *_te = getenv(\"VELOX_MEMO_TTL_SEC\"); if (!_te || !*_te) return 1; long _ttl = strtol(_te, NULL, 10); if (_ttl <= 0) return 1; return (long)(time(NULL) - _ms.st_mtime) <= _ttl; }\n",
         );
+        self.out.push_str(
+            "#include <regex.h>\nstatic __attribute__((unused)) bool velox_regex_match(const char *pat, const char *txt) { if (!pat || !txt) return false; regex_t _re; if (regcomp(&_re, pat, REG_EXTENDED | REG_NOSUB) != 0) return false; int _mr = regexec(&_re, txt, 0, NULL, 0); regfree(&_re); return _mr == 0; }\n",
+        );
+        self.out.push_str(include_str!("stdlib_rt.c"));
+        self.out.push('\n');
         if self.protect {
             self.out.push_str(
                 "static void velox_panic(const char *msg) { (void)msg; fprintf(stderr, \"PANIC\\n\"); exit(1); }\nstatic const char *velox_dec_str(unsigned char *buf, size_t len, unsigned char key, _Atomic unsigned char *state) { if (atomic_load_explicit(state, memory_order_acquire) == 2) return (const char *)buf; unsigned char expected = 0; if (atomic_compare_exchange_strong_explicit(state, &expected, 1, memory_order_acq_rel, memory_order_acquire)) { for (size_t i = 0; i < len; i++) buf[i] ^= (unsigned char)(key + i); atomic_store_explicit(state, 2, memory_order_release); } else { while (atomic_load_explicit(state, memory_order_acquire) != 2) { /* spin until decoded */ } } return (const char *)buf; }\n",
@@ -2871,7 +2876,7 @@ static const char *velox_py_call_str(const char *module_name,
                     _ => Ty::I64,
                 }
             }
-            Expr::Call(n, _) => {
+            Expr::Call(n, args) => {
                 if matches!(
                     n.as_str(),
                     "tensor_scale"
@@ -2922,11 +2927,35 @@ static const char *velox_py_call_str(const char *module_name,
                         | "set_insert"
                         | "set_contains"
                         | "set_remove"
+                        | "regex_match"
                 ) {
                     return Ty::Bool;
                 }
-                if matches!(n.as_str(), "json_stringify_kv" | "format") {
+                if matches!(
+                    n.as_str(),
+                    "json_stringify_kv"
+                        | "format"
+                        | "env_get"
+                        | "url_encode"
+                        | "str_trim"
+                        | "path_basename"
+                        | "uuid_v4"
+                        | "base64_encode"
+                        | "os_name"
+                ) {
                     return Ty::Str;
+                }
+                if n == "hash_fnv1a" || n == "time_unix_ms" {
+                    return Ty::I64;
+                }
+                if let Some(rt) = stdlib_builtin_ret_ty(n) {
+                    return rt;
+                }
+                if n == "dbg" {
+                    return args
+                        .first()
+                        .map(|a| self.expr_ty(&a.value))
+                        .unwrap_or(Ty::I64);
                 }
                 if matches!(n.as_str(), "fs_read" | "json_get_str") {
                     return Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str));
@@ -4401,6 +4430,75 @@ static const char *velox_py_call_str(const char *module_name,
                 }
                 if n == "rand_float" {
                     return "((double)rand() / (double)RAND_MAX)".to_string();
+                }
+                if is_stdlib_rt_fn(n) {
+                    let c_args: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
+                    return format!("vx_{}({})", n, c_args.join(", "));
+                }
+                if n == "time_unix_ms" {
+                    return "({ struct timespec _ut; clock_gettime(CLOCK_REALTIME, &_ut); (int64_t)_ut.tv_sec * 1000LL + (int64_t)(_ut.tv_nsec / 1000000LL); })".to_string();
+                }
+                if n == "str_trim" {
+                    let s = self.expr(&args[0].value);
+                    return format!(
+                        "({{ const char *_ts = ({}); if (!_ts) _ts = \"\"; while (*_ts == ' ' || *_ts == '\\t' || *_ts == '\\n' || *_ts == '\\r') _ts++; size_t _tl = strlen(_ts); while (_tl > 0 && (_ts[_tl-1] == ' ' || _ts[_tl-1] == '\\t' || _ts[_tl-1] == '\\n' || _ts[_tl-1] == '\\r')) _tl--; char *_tb = (char *)malloc(_tl + 1); if (_tb) {{ memcpy(_tb, _ts, _tl); _tb[_tl] = '\\0'; }} (velox_str)(_tb ? _tb : \"\"); }})",
+                        s
+                    );
+                }
+                if n == "path_basename" {
+                    let p = self.expr(&args[0].value);
+                    return format!(
+                        "({{ const char *_ps = ({}); if (!_ps) _ps = \"\"; const char *_sl = strrchr(_ps, '/'); _sl ? (_sl + 1) : _ps; }})",
+                        p
+                    );
+                }
+                if n == "regex_match" {
+                    let pat = self.expr(&args[0].value);
+                    let txt = self.expr(&args[1].value);
+                    return format!("velox_regex_match({}, {})", pat, txt);
+                }
+                if n == "uuid_v4" {
+                    return "({ char *_ub = (char *)malloc(37); static _Atomic uint64_t _useed = 0; uint64_t _r1 = (uint64_t)time(NULL) ^ ((uint64_t)rand() << 32) ^ (atomic_fetch_add(&_useed, 1ULL) * 0x9E3779B97F4A7C15ULL); uint64_t _r2 = ((uint64_t)rand() << 31) ^ (uint64_t)clock() ^ (_r1 >> 17); if (_ub) { unsigned char _b[16]; for (int _i = 0; _i < 8; _i++) { _b[_i] = (unsigned char)(_r1 >> (_i * 8)); _b[_i+8] = (unsigned char)(_r2 >> (_i * 8)); } _b[6] = (_b[6] & 0x0Fu) | 0x40u; _b[8] = (_b[8] & 0x3Fu) | 0x80u; snprintf(_ub, 37, \"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\", _b[0],_b[1],_b[2],_b[3],_b[4],_b[5],_b[6],_b[7],_b[8],_b[9],_b[10],_b[11],_b[12],_b[13],_b[14],_b[15]); } (velox_str)(_ub ? _ub : \"\"); })".to_string();
+                }
+                if n == "base64_encode" {
+                    let s = self.expr(&args[0].value);
+                    return format!(
+                        "({{ static const char _bt[] = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"; const unsigned char *_bs = (const unsigned char *)({}); size_t _bl = _bs ? strlen((const char *)_bs) : 0; size_t _ol = ((_bl + 2) / 3) * 4; char *_bo = (char *)malloc(_ol + 1); size_t _bi = 0, _bj = 0; if (_bo && _bs) while (_bi < _bl) {{ uint32_t _o = (uint32_t)_bs[_bi++] << 16; if (_bi < _bl) _o |= (uint32_t)_bs[_bi++] << 8; if (_bi < _bl) _o |= (uint32_t)_bs[_bi++]; _bo[_bj++] = _bt[(_o >> 18) & 63]; _bo[_bj++] = _bt[(_o >> 12) & 63]; _bo[_bj++] = _bt[(_o >> 6) & 63]; _bo[_bj++] = _bt[_o & 63]; }} if (_bo) {{ if (_bl % 3 == 1) {{ _bo[_ol-1] = '='; _bo[_ol-2] = '='; }} else if (_bl % 3 == 2) {{ _bo[_ol-1] = '='; }} _bo[_ol] = '\\0'; }} (velox_str)(_bo ? _bo : \"\"); }})",
+                        s
+                    );
+                }
+                if n == "os_name" {
+                    return "({ const char *_on = \"unknown\";\n#ifdef __APPLE__\n_on = \"macos\";\n#elif defined(__linux__)\n_on = \"linux\";\n#elif defined(_WIN32)\n_on = \"windows\";\n#endif\n_on; })".to_string();
+                }
+                if n == "dbg" {
+                    let t = self.expr_ty(&args[0].value);
+                    let v = self.expr(&args[0].value);
+                    let ct = c_ty(&t);
+                    return match t {
+                        Ty::I64 => format!("({{ {ct} _dv = ({v}); printf(\"[dbg] %lld\\n\", (long long)_dv); _dv; }})"),
+                        Ty::F64 => format!("({{ {ct} _dv = ({v}); printf(\"[dbg] %.17g\\n\", _dv); _dv; }})"),
+                        Ty::Bool => format!("({{ {ct} _dv = ({v}); printf(\"[dbg] %s\\n\", _dv ? \"true\" : \"false\"); _dv; }})"),
+                        Ty::Str => format!("({{ {ct} _dv = ({v}); printf(\"[dbg] %s\\n\", _dv ? _dv : \"\"); _dv; }})"),
+                        _ => v,
+                    };
+                }
+                if n == "env_get" {
+                    let k = self.expr(&args[0].value);
+                    return format!("({{ const char *_ev = getenv({}); _ev ? _ev : \"\"; }})", k);
+                }
+                if n == "hash_fnv1a" {
+                    let s = self.expr(&args[0].value);
+                    return format!(
+                        "({{ const unsigned char *_hs = (const unsigned char *)({}); uint64_t _hv = 14695981039346656037ULL; if (_hs) while (*_hs) {{ _hv ^= (uint64_t)(*_hs++); _hv *= 1099511628211ULL; }} (int64_t)_hv; }})",
+                        s
+                    );
+                }
+                if n == "url_encode" {
+                    let s = self.expr(&args[0].value);
+                    return format!(
+                        "({{ const unsigned char *_us = (const unsigned char *)({}); size_t _ul = _us ? strlen((const char *)_us) : 0; char *_ub = (char *)malloc(_ul * 3 + 1); static const char _hx[] = \"0123456789ABCDEF\"; size_t _uo = 0; if (_ub && _us) for (size_t _ui = 0; _ui < _ul; _ui++) {{ unsigned char _c = _us[_ui]; if ((_c >= 'A' && _c <= 'Z') || (_c >= 'a' && _c <= 'z') || (_c >= '0' && _c <= '9') || _c == '-' || _c == '_' || _c == '.' || _c == '~') _ub[_uo++] = (char)_c; else {{ _ub[_uo++] = '%'; _ub[_uo++] = _hx[_c >> 4]; _ub[_uo++] = _hx[_c & 15]; }} }} if (_ub) _ub[_uo] = '\\0'; (velox_str)(_ub ? _ub : \"\"); }})",
+                        s
+                    );
                 }
                 if n == "fs_exists" {
                     let p = self.expr(&args[0].value);
@@ -7264,6 +7362,89 @@ fn wrap_foreign_code(lang: &str, env_args: &[(String, Expr)], code: &str) -> Str
         }
         _ => code.to_string(),
     }
+}
+
+fn stdlib_builtin_ret_ty(name: &str) -> Option<Ty> {
+    match name {
+        "str_trim_start"
+        | "str_trim_end"
+        | "str_upper"
+        | "str_lower"
+        | "str_replace"
+        | "str_repeat"
+        | "path_dirname"
+        | "path_ext"
+        | "path_stem"
+        | "path_join"
+        | "path_normalize"
+        | "path_with_ext"
+        | "base64_decode"
+        | "base64_url_encode"
+        | "base64_url_decode"
+        | "base64_encode_nopad"
+        | "hex_encode"
+        | "hex_decode"
+        | "url_decode"
+        | "url_scheme"
+        | "url_host"
+        | "url_path"
+        | "url_query"
+        | "env_get_or"
+        | "env_home"
+        | "env_tmp_dir"
+        | "env_user"
+        | "env_path"
+        | "os_arch"
+        | "os_cwd"
+        | "os_hostname"
+        | "hash_fnv1a_hex"
+        | "hash_crc32_hex"
+        | "crypto_xor"
+        | "uuid_nil"
+        | "uuid_max"
+        | "uuid_compact"
+        | "uuid_upper"
+        | "uuid_lower" => Some(Ty::Str),
+        "str_starts_with"
+        | "str_ends_with"
+        | "str_contains"
+        | "path_is_abs"
+        | "path_is_rel"
+        | "path_has_ext"
+        | "base64_is_valid"
+        | "url_is_http"
+        | "url_is_https"
+        | "net_is_ipv4"
+        | "time_is_leap_year"
+        | "env_has"
+        | "env_set"
+        | "env_unset"
+        | "env_is_set_nonempty"
+        | "os_is_unix"
+        | "crypto_const_eq"
+        | "crypto_is_hex"
+        | "regex_match_icase"
+        | "regex_is_valid"
+        | "regex_is_email"
+        | "regex_is_digits"
+        | "regex_is_alpha"
+        | "regex_is_alnum"
+        | "uuid_is_valid"
+        | "uuid_is_nil" => Some(Ty::Bool),
+        "base64_encoded_len" | "base64_decoded_len" | "url_port" | "time_unix_sec"
+        | "time_unix_ns" | "time_mono_ms" | "time_mono_ns" | "time_days_in_month"
+        | "time_elapsed_ms" | "time_current_year" | "os_pid" | "os_ppid" | "os_uid" | "os_gid"
+        | "os_cpu_count" | "hash_djb2" | "hash_sdbm" | "hash_crc32" | "crypto_rand_u64"
+        | "regex_find_pos" | "regex_find_end" | "regex_count" | "uuid_version" | "uuid_variant" => {
+            Some(Ty::I64)
+        }
+        "time_sleep_ms" => Some(Ty::Void),
+        _ => None,
+    }
+}
+
+fn is_stdlib_rt_fn(name: &str) -> bool {
+    stdlib_builtin_ret_ty(name).is_some()
 }
 
 fn try_emit_dual(
