@@ -601,6 +601,305 @@ static bool velox_foreign_compile_cached(
     return access(out_bin, X_OK) == 0;
 }
 
+typedef struct {
+    pthread_mutex_t mu;
+    pid_t pid;
+    int in_fd;
+    int out_fd;
+    const char *bin;
+    const char *arg1;
+    const char *arg2;
+    const char *stub;
+} velox_warm_worker;
+
+static const char *velox_py_stub =
+    "import sys, os, json, io\n"
+    "_vx_real_write = os.write\n"
+    "_vx_ret_buf = []\n"
+    "def _vx_fake_write(fd, data):\n"
+    "    if fd == 999:\n"
+    "        _vx_ret_buf.append(data.decode('utf-8') if isinstance(data, (bytes, bytearray)) else str(data))\n"
+    "        return len(data)\n"
+    "    return _vx_real_write(fd, data)\n"
+    "os.write = _vx_fake_write\n"
+    "os.environ['VELOX_RET_FD'] = '999'\n"
+    "_vx_saved_stdin = sys.stdin\n"
+    "_vx_saved_stdout = sys.stdout\n"
+    "for _vx_line in _vx_saved_stdin:\n"
+    "    _vx_ret_buf.clear()\n"
+    "    _vx_cap_out = io.StringIO()\n"
+    "    try:\n"
+    "        _vx_req = json.loads(_vx_line)\n"
+    "        _vx_ns = {'__name__': '__velox_warm__'}\n"
+    "        sys.stdin = io.StringIO(_vx_req.get('stdin', '{}'))\n"
+    "        sys.stdout = _vx_cap_out\n"
+    "        exec(compile(_vx_req['code'], '<velox>', 'exec'), _vx_ns, _vx_ns)\n"
+    "        _vx_resp = 'OK:' + ''.join(_vx_ret_buf)\n"
+    "    except BaseException as _vx_e:\n"
+    "        _vx_resp = 'ERR:' + str(_vx_e).replace('\\n', ' ')\n"
+    "    finally:\n"
+    "        sys.stdin = _vx_saved_stdin\n"
+    "        sys.stdout = _vx_saved_stdout\n"
+    "    _vx_saved_stdout.write(_vx_resp.replace('\\n', '') + '\\n')\n"
+    "    _vx_saved_stdout.flush()\n";
+
+static const char *velox_js_stub =
+    "const _rl = require('readline').createInterface({ input: process.stdin, crlfDelay: Infinity });\n"
+    "const _fs = require('fs');\n"
+    "const _realRead = _fs.readFileSync.bind(_fs);\n"
+    "const _realWrite = _fs.writeSync.bind(_fs);\n"
+    "let _curStdin = '{}';\n"
+    "let _retBuf = [];\n"
+    "_fs.readFileSync = (fd, enc) => fd === 0 ? _curStdin : _realRead(fd, enc);\n"
+    "_fs.writeSync = (fd, data, ...rest) => { if (fd === 999) { _retBuf.push(String(data)); return String(data).length; } return _realWrite(fd, data, ...rest); };\n"
+    "process.env.VELOX_RET_FD = '999';\n"
+    "const _origLog = console.log;\n"
+    "console.log = () => {};\n"
+    "_rl.on('line', (line) => {\n"
+    "  _retBuf = [];\n"
+    "  let resp;\n"
+    "  try {\n"
+    "    const req = JSON.parse(line);\n"
+    "    _curStdin = req.stdin || '{}';\n"
+    "    const fn = new Function('require', 'process', 'console', req.code);\n"
+    "    fn(require, process, console);\n"
+    "    resp = 'OK:' + _retBuf.join('');\n"
+    "  } catch (e) {\n"
+    "    resp = 'ERR:' + String(e).replace(/\\n/g, ' ');\n"
+    "  }\n"
+    "  process.stdout.write(resp.replace(/\\n/g, '') + '\\n');\n"
+    "});\n";
+
+#define VELOX_WARM_POOL_SIZE 4
+
+static velox_warm_worker velox_py_pool[VELOX_WARM_POOL_SIZE] = {
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "python3", "-u", "-c", NULL },
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "python3", "-u", "-c", NULL },
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "python3", "-u", "-c", NULL },
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "python3", "-u", "-c", NULL },
+};
+static velox_warm_worker velox_js_pool[VELOX_WARM_POOL_SIZE] = {
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "node", "-e", NULL, NULL },
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "node", "-e", NULL, NULL },
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "node", "-e", NULL, NULL },
+    { PTHREAD_MUTEX_INITIALIZER, -1, -1, -1, "node", "-e", NULL, NULL },
+};
+static _Atomic unsigned int velox_warm_rr = 0;
+
+static velox_warm_worker *velox_pick_warm_worker(velox_warm_worker *pool) {
+    unsigned int start = atomic_fetch_add(&velox_warm_rr, 1u) % VELOX_WARM_POOL_SIZE;
+    for (unsigned int i = 0; i < VELOX_WARM_POOL_SIZE; i++) {
+        velox_warm_worker *w = &pool[(start + i) % VELOX_WARM_POOL_SIZE];
+        if (pthread_mutex_trylock(&w->mu) == 0) {
+            return w;
+        }
+    }
+    velox_warm_worker *fallback = &pool[start];
+    pthread_mutex_lock(&fallback->mu);
+    return fallback;
+}
+
+static void velox_warm_worker_reset_locked(velox_warm_worker *w) {
+    if (w->in_fd >= 0) { close(w->in_fd); w->in_fd = -1; }
+    if (w->out_fd >= 0) { close(w->out_fd); w->out_fd = -1; }
+    if (w->pid > 0) {
+        kill(-w->pid, SIGKILL);
+        int st = 0;
+        waitpid(w->pid, &st, 0);
+        w->pid = -1;
+    }
+}
+
+static bool velox_json_append_str(char **buf, size_t *len, size_t *cap, const char *s) {
+    if (!s) s = "";
+    size_t slen = strlen(s);
+    size_t need = *len + slen * 6 + 3;
+    if (need > *cap) {
+        size_t ncap = *cap ? *cap * 2 : 1024;
+        while (ncap < need) ncap *= 2;
+        char *nb = (char *)realloc(*buf, ncap);
+        if (!nb) return false;
+        *buf = nb;
+        *cap = ncap;
+    }
+    char *p = *buf + *len;
+    *p++ = '"';
+    for (size_t i = 0; i < slen; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"': *p++ = '\\'; *p++ = '"'; break;
+            case '\\': *p++ = '\\'; *p++ = '\\'; break;
+            case '\n': *p++ = '\\'; *p++ = 'n'; break;
+            case '\r': *p++ = '\\'; *p++ = 'r'; break;
+            case '\t': *p++ = '\\'; *p++ = 't'; break;
+            default:
+                if (c < 0x20) {
+                    p += sprintf(p, "\\u%04x", (unsigned int)c);
+                } else {
+                    *p++ = (char)c;
+                }
+        }
+    }
+    *p++ = '"';
+    *p = '\0';
+    *len = (size_t)(p - *buf);
+    return true;
+}
+
+static bool velox_warm_worker_start_locked(velox_warm_worker *w, const char *stub_code) {
+    if (w->pid > 0) return true;
+    int in_p[2], out_p[2];
+    if (pipe(in_p) != 0) return false;
+    if (pipe(out_p) != 0) { close(in_p[0]); close(in_p[1]); return false; }
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
+    posix_spawn_file_actions_adddup2(&fa, in_p[0], STDIN_FILENO);
+    posix_spawn_file_actions_adddup2(&fa, out_p[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&fa, in_p[0]);
+    posix_spawn_file_actions_addclose(&fa, in_p[1]);
+    posix_spawn_file_actions_addclose(&fa, out_p[0]);
+    posix_spawn_file_actions_addclose(&fa, out_p[1]);
+    char *argv[5];
+    int argc = 0;
+    argv[argc++] = (char *)w->bin;
+    if (w->arg1) argv[argc++] = (char *)w->arg1;
+    if (w->arg2) argv[argc++] = (char *)w->arg2;
+    argv[argc++] = (char *)stub_code;
+    argv[argc] = NULL;
+    char *envp[16];
+    int envc = 0;
+    const char *safe_keys[] = {"PATH", "HOME", "LANG", "TMPDIR", NULL};
+    for (int i = 0; safe_keys[i]; i++) {
+        const char *val = getenv(safe_keys[i]);
+        if (val && envc < 15) {
+            size_t n = strlen(safe_keys[i]) + strlen(val) + 2;
+            char *kv = (char *)malloc(n);
+            if (kv) { snprintf(kv, n, "%s=%s", safe_keys[i], val); envp[envc++] = kv; }
+        }
+    }
+    envp[envc] = NULL;
+    pid_t pid = -1;
+    int rc = posix_spawnp(&pid, w->bin, &fa, &attr, argv, envp);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
+    for (int i = 0; i < envc; i++) free(envp[i]);
+    close(in_p[0]);
+    close(out_p[1]);
+    if (rc != 0 || pid <= 0) {
+        close(in_p[1]);
+        close(out_p[0]);
+        return false;
+    }
+    w->pid = pid;
+    w->in_fd = in_p[1];
+    w->out_fd = out_p[0];
+    return true;
+}
+
+static bool velox_warm_worker_exec(
+    velox_warm_worker *pool,
+    const char *stub_code,
+    const char *code,
+    const char *stdin_json,
+    int64_t timeout_ms,
+    char **out_ret_json,
+    char **out_err
+) {
+    velox_warm_worker *w = velox_pick_warm_worker(pool);
+    if (!velox_warm_worker_start_locked(w, stub_code)) {
+        pthread_mutex_unlock(&w->mu);
+        return false;
+    }
+    char *req = (char *)malloc(1024);
+    if (!req) { pthread_mutex_unlock(&w->mu); return false; }
+    size_t rlen = 0, rcap = 1024;
+    const char *pfx = "{\"code\":";
+    size_t pl = strlen(pfx);
+    memcpy(req, pfx, pl); rlen = pl; req[rlen] = '\0';
+    if (!velox_json_append_str(&req, &rlen, &rcap, code)) { free(req); pthread_mutex_unlock(&w->mu); return false; }
+    const char *mid = ",\"stdin\":";
+    size_t ml = strlen(mid);
+    if (rlen + ml + 3 > rcap) { rcap = (rlen + ml + 3) * 2; char *nb = (char *)realloc(req, rcap); if (!nb) { free(req); pthread_mutex_unlock(&w->mu); return false; } req = nb; }
+    memcpy(req + rlen, mid, ml); rlen += ml; req[rlen] = '\0';
+    if (!velox_json_append_str(&req, &rlen, &rcap, stdin_json ? stdin_json : "{}")) { free(req); pthread_mutex_unlock(&w->mu); return false; }
+    if (rlen + 3 > rcap) { rcap += 8; char *nb = (char *)realloc(req, rcap); if (!nb) { free(req); pthread_mutex_unlock(&w->mu); return false; } req = nb; }
+    req[rlen++] = '}'; req[rlen++] = '\n'; req[rlen] = '\0';
+
+    size_t sent = 0;
+    while (sent < rlen) {
+        ssize_t nw = write(w->in_fd, req + sent, rlen - sent);
+        if (nw <= 0) {
+            if (errno == EINTR) continue;
+            free(req);
+            velox_warm_worker_reset_locked(w);
+            pthread_mutex_unlock(&w->mu);
+            return false;
+        }
+        sent += (size_t)nw;
+    }
+    free(req);
+
+    int64_t deadline = (int64_t)velox_now_ms() + (timeout_ms > 0 ? timeout_ms : velox_foreign_default_timeout_ms());
+    char *resp = NULL;
+    size_t slen = 0, scap = 0;
+    bool got_nl = false;
+    while (!got_nl) {
+        int64_t rem = deadline - (int64_t)velox_now_ms();
+        if (rem <= 0) {
+            free(resp);
+            velox_warm_worker_reset_locked(w);
+            if (out_err) *out_err = strdup("foreign block timed out");
+            pthread_mutex_unlock(&w->mu);
+            return false;
+        }
+        struct pollfd pfd = { w->out_fd, POLLIN, 0 };
+        int pr = poll(&pfd, 1, (int)(rem > 5000 ? 5000 : rem));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            free(resp);
+            velox_warm_worker_reset_locked(w);
+            pthread_mutex_unlock(&w->mu);
+            return false;
+        }
+        if (pr == 0) continue;
+        char chunk[4096];
+        ssize_t nr = read(w->out_fd, chunk, sizeof(chunk));
+        if (nr <= 0) {
+            free(resp);
+            velox_warm_worker_reset_locked(w);
+            pthread_mutex_unlock(&w->mu);
+            return false;
+        }
+        if (slen + (size_t)nr + 1 > scap) {
+            size_t ncap = scap ? scap * 2 : 4096;
+            while (ncap < slen + (size_t)nr + 1) ncap *= 2;
+            char *nb = (char *)realloc(resp, ncap);
+            if (!nb) { free(resp); velox_warm_worker_reset_locked(w); pthread_mutex_unlock(&w->mu); return false; }
+            resp = nb; scap = ncap;
+        }
+        memcpy(resp + slen, chunk, (size_t)nr);
+        slen += (size_t)nr;
+        resp[slen] = '\0';
+        if (memchr(chunk, '\n', (size_t)nr)) got_nl = true;
+    }
+    pthread_mutex_unlock(&w->mu);
+    if (slen > 0 && resp[slen - 1] == '\n') resp[--slen] = '\0';
+    if (strncmp(resp, "OK:", 3) == 0) {
+        if (out_ret_json) *out_ret_json = strdup(resp + 3);
+        free(resp);
+        return true;
+    }
+    if (strncmp(resp, "ERR:", 4) == 0) {
+        if (out_err) *out_err = strdup(resp + 4);
+    }
+    free(resp);
+    return false;
+}
+
 static bool velox_foreign_run(
     const char *lang,
     const char *code,
@@ -612,6 +911,19 @@ static bool velox_foreign_run(
     char **out_ret_json,
     char **out_err
 ) {
+    if (!capture_stdout && !inherit_env && out_ret_json != NULL) {
+        if (strcmp(lang, "python") == 0) {
+            if (velox_warm_worker_exec(velox_py_pool, velox_py_stub, code, stdin_json, timeout_ms, out_ret_json, out_err)) {
+                return true;
+            }
+            if (out_err && *out_err && strstr(*out_err, "timed out")) return false;
+        } else if (strcmp(lang, "js") == 0) {
+            if (velox_warm_worker_exec(velox_js_pool, velox_js_stub, code, stdin_json, timeout_ms, out_ret_json, out_err)) {
+                return true;
+            }
+            if (out_err && *out_err && strstr(*out_err, "timed out")) return false;
+        }
+    }
     if (strcmp(lang, "python") == 0) {
         char *argv[] = {(char *)"python3", (char *)"-c", (char *)code, NULL};
         return velox_spawn_exec(argv, stdin_json, capture_stdout, inherit_env, timeout_ms, out_stdout, out_ret_json, out_err);

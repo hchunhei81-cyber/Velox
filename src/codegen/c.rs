@@ -107,6 +107,30 @@ impl CEmitter {
         self.out.push_str(
             "static double velox_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0; }\n",
         );
+        self.out.push_str(
+            "#ifdef __APPLE__\n#include <mach/mach.h>\nstatic int64_t velox_rss_mb(void) { struct mach_task_basic_info info; mach_msg_type_number_t cnt = MACH_TASK_BASIC_INFO_COUNT; if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &cnt) != KERN_SUCCESS) return 0; return (int64_t)(info.resident_size / (1024 * 1024)); }\n#else\nstatic int64_t velox_rss_mb(void) { FILE *_sf = fopen(\"/proc/self/statm\", \"r\"); if (!_sf) return 0; long _pages = 0, _rss = 0; int _ok = fscanf(_sf, \"%ld %ld\", &_pages, &_rss); fclose(_sf); if (_ok != 2) return 0; long _psz = sysconf(_SC_PAGESIZE); return (int64_t)((_rss * _psz) / (1024 * 1024)); }\n#endif\n",
+        );
+        self.out.push_str(
+            "typedef struct velox_arena_blk { struct velox_arena_blk *next; size_t used, cap; char data[]; } velox_arena_blk;\ntypedef struct { velox_arena_blk *head; } velox_arena;\nstatic __attribute__((unused)) void *velox_arena_alloc(velox_arena *a, size_t n) { n = (n + 7u) & ~7u; velox_arena_blk *b = a->head; if (!b || b->used + n > b->cap) { size_t cap = n > 4096u ? n : 4096u; b = (velox_arena_blk *)malloc(sizeof(velox_arena_blk) + cap); if (!b) return NULL; b->next = a->head; b->used = 0; b->cap = cap; a->head = b; } void *p = b->data + b->used; b->used += n; return p; }\nstatic __attribute__((unused)) void velox_arena_free(velox_arena *a) { velox_arena_blk *b = a->head; while (b) { velox_arena_blk *nx = b->next; free(b); b = nx; } a->head = NULL; }\n",
+        );
+        self.out.push_str(
+            "typedef struct { double v, d; } velox_dual;\n\
+             static __attribute__((unused)) velox_dual vd_add(velox_dual a, velox_dual b) { return (velox_dual){a.v + b.v, a.d + b.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_sub(velox_dual a, velox_dual b) { return (velox_dual){a.v - b.v, a.d - b.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_mul(velox_dual a, velox_dual b) { return (velox_dual){a.v * b.v, a.d * b.v + a.v * b.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_div(velox_dual a, velox_dual b) { return (velox_dual){a.v / b.v, (a.d * b.v - a.v * b.d) / (b.v * b.v)}; }\n\
+             static __attribute__((unused)) velox_dual vd_neg(velox_dual a) { return (velox_dual){-a.v, -a.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_sin(velox_dual a) { return (velox_dual){sin(a.v), cos(a.v) * a.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_cos(velox_dual a) { return (velox_dual){cos(a.v), -sin(a.v) * a.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_exp(velox_dual a) { double e = exp(a.v); return (velox_dual){e, e * a.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_log(velox_dual a) { return (velox_dual){log(a.v), a.d / a.v}; }\n\
+             static __attribute__((unused)) velox_dual vd_sqrt(velox_dual a) { double r = sqrt(a.v); return (velox_dual){r, a.d / (2.0 * r)}; }\n\
+             static __attribute__((unused)) velox_dual vd_tanh(velox_dual a) { double t = tanh(a.v); return (velox_dual){t, (1.0 - t * t) * a.d}; }\n\
+             static __attribute__((unused)) velox_dual vd_abs(velox_dual a) { return (velox_dual){fabs(a.v), a.v < 0.0 ? -a.d : (a.v > 0.0 ? a.d : 0.0)}; }\n",
+        );
+        self.out.push_str(
+            "static __attribute__((unused)) int velox_memo_fresh(const char *p) { struct stat _ms; if (stat(p, &_ms) != 0) return 0; const char *_te = getenv(\"VELOX_MEMO_TTL_SEC\"); if (!_te || !*_te) return 1; long _ttl = strtol(_te, NULL, 10); if (_ttl <= 0) return 1; return (long)(time(NULL) - _ms.st_mtime) <= _ttl; }\n",
+        );
         if self.protect {
             self.out.push_str(
                 "static void velox_panic(const char *msg) { (void)msg; fprintf(stderr, \"PANIC\\n\"); exit(1); }\nstatic const char *velox_dec_str(unsigned char *buf, size_t len, unsigned char key, _Atomic unsigned char *state) { if (atomic_load_explicit(state, memory_order_acquire) == 2) return (const char *)buf; unsigned char expected = 0; if (atomic_compare_exchange_strong_explicit(state, &expected, 1, memory_order_acq_rel, memory_order_acquire)) { for (size_t i = 0; i < len; i++) buf[i] ^= (unsigned char)(key + i); atomic_store_explicit(state, 2, memory_order_release); } else { while (atomic_load_explicit(state, memory_order_acquire) != 2) { /* spin until decoded */ } } return (const char *)buf; }\n",
@@ -1143,8 +1167,40 @@ static const char *velox_py_call_str(const char *module_name,
                     let store_stmts = stores.join(" ");
                     let call_list = call_args.join(", ");
                     let sig = params.join(", ");
+                    let (disk_load, disk_save) = if f.memo_disk {
+                        let fn_esc = escape_c_string(&f.name);
+                        match f.ret {
+                            Ty::I64 => (
+                                format!(
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ long long _dv = 0; if (fscanf(_mf, \"%lld\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = (int64_t)_dv; return _v[_idx]; }} fclose(_mf); }}\n"
+                                ),
+                                "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms) { fprintf(_ms, \"%lld\\n\", (long long)_res); fclose(_ms); }\n".to_string(),
+                            ),
+                            Ty::F64 => (
+                                format!(
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ double _dv = 0.0; if (fscanf(_mf, \"%lf\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = _dv; return _v[_idx]; }} fclose(_mf); }}\n"
+                                ),
+                                "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms) { fprintf(_ms, \"%.17g\\n\", _res); fclose(_ms); }\n".to_string(),
+                            ),
+                            Ty::Bool => (
+                                format!(
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ int _dv = 0; if (fscanf(_mf, \"%d\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = (_dv != 0); return _v[_idx]; }} fclose(_mf); }}\n"
+                                ),
+                                "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms) { fprintf(_ms, \"%d\\n\", _res ? 1 : 0); fclose(_ms); }\n".to_string(),
+                            ),
+                            Ty::Str => (
+                                format!(
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ if (fseek(_mf, 0, SEEK_END) == 0) {{ long _msz = ftell(_mf); if (_msz >= 0 && fseek(_mf, 0, SEEK_SET) == 0) {{ char *_mbuf = (char *)malloc((size_t)_msz + 1); if (_mbuf) {{ size_t _mn = fread(_mbuf, 1, (size_t)_msz, _mf); _mbuf[_mn] = '\\0'; fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = _mbuf; return _v[_idx]; }} }} }} fclose(_mf); }}\n"
+                                ),
+                                "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms && _res) { fwrite(_res, 1, strlen(_res), _ms); fclose(_ms); } else if (_ms) { fclose(_ms); }\n".to_string(),
+                            ),
+                            _ => (String::new(), String::new()),
+                        }
+                    } else {
+                        (String::new(), String::new())
+                    };
                     self.out.push_str(&format!(
-                        "{ret_c} {fn_c_name}({sig}) {{\n{statics}{prep}  uint64_t _idx = _h & 255ULL;\n  if (_init[_idx] && {eq_cond}) return _v[_idx];\n  {ret_c} _res = {impl_name}({call_list});\n  _init[_idx] = 1; {store_stmts} _v[_idx] = _res;\n  return _res;\n}}\n"
+                        "{ret_c} {fn_c_name}({sig}) {{\n{statics}{prep}  uint64_t _idx = _h & 255ULL;\n  if (_init[_idx] && {eq_cond}) return _v[_idx];\n{disk_load}  {ret_c} _res = {impl_name}({call_list});\n  _init[_idx] = 1; {store_stmts} _v[_idx] = _res;\n{disk_save}  return _res;\n}}\n"
                     ));
                 }
                 if !f.is_extern
@@ -1536,7 +1592,11 @@ static const char *velox_py_call_str(const char *module_name,
                             brk_c_label: brk_lbl.clone(),
                             res_var: None,
                         });
-                        self.out.push_str(&format!("{}while ({}) {{\n", pad, cx));
+                        self.out.push_str(&format!(
+                            "{}while ({}) {{\n",
+                            pad,
+                            strip_outer_parens(&cx)
+                        ));
                         if self.in_timeout {
                             self.out
                                 .push_str(&format!("{}  pthread_testcancel();\n", pad));
@@ -1996,6 +2056,7 @@ static const char *velox_py_call_str(const char *module_name,
             }
             Stmt::If(c, t, e) => {
                 let cx = self.expr(c);
+                let cx = strip_outer_parens(&cx);
                 let saved = self.var_ty.clone();
 
                 self.out.push_str(&format!("{}if ({}) {{\n", pad, cx));
@@ -2027,7 +2088,8 @@ static const char *velox_py_call_str(const char *module_name,
                     brk_c_label: format!("_vlbrk_{}", id),
                     res_var: None,
                 });
-                self.out.push_str(&format!("{}while ({}) {{\n", pad, cx));
+                self.out
+                    .push_str(&format!("{}while ({}) {{\n", pad, strip_outer_parens(&cx)));
                 if self.in_timeout {
                     self.out
                         .push_str(&format!("{}  pthread_testcancel();\n", pad));
@@ -2107,6 +2169,70 @@ static const char *velox_py_call_str(const char *module_name,
                 }
                 self.out.push_str(&format!("{}  }}\n{}}}\n", pad, pad));
                 self.var_ty = saved;
+            }
+            Stmt::Checkpoint { path, every, body } => {
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let every_c = every
+                    .as_ref()
+                    .map(|e| self.expr(e))
+                    .unwrap_or_else(|| "1".into());
+                let path_esc = escape_c_string(path);
+                let tmp_esc = escape_c_string(&format!("{path}.tmp"));
+                self.out.push_str(&format!(
+                    "{pad}{{\n{pad}  static int64_t _ckpt_iter_{id} = 0;\n{pad}  _ckpt_iter_{id}++;\n{pad}  int64_t _ckpt_ev_{id} = ({every_c});\n{pad}  if (_ckpt_ev_{id} > 0 && (_ckpt_iter_{id} % _ckpt_ev_{id}) == 0) {{\n{pad}    FILE *_cf_{id} = fopen(\"{tmp_esc}\", \"wb\");\n{pad}    if (_cf_{id}) {{\n{pad}      fprintf(_cf_{id}, \"{{\\\"iter\\\":%lld,\\\"ts\\\":%lld}}\\n\", (long long)_ckpt_iter_{id}, (long long)time(NULL));\n{pad}      fclose(_cf_{id});\n{pad}      rename(\"{tmp_esc}\", \"{path_esc}\");\n{pad}    }}\n{pad}  }}\n",
+                ));
+                let saved = self.var_ty.clone();
+                for s in body {
+                    self.emit_stmt(s, ind + 1);
+                }
+                self.var_ty = saved;
+                self.out.push_str(&format!("{pad}}}\n"));
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                let id = self.temp_counter;
+                self.temp_counter += 1;
+                let ms_c = self.expr(time_ms);
+                let mem_c = mem_mb.as_ref().map(|e| self.expr(e));
+                self.out.push_str(&format!(
+                    "{pad}{{\n{pad}  struct timespec _bt0_{id}; clock_gettime(CLOCK_MONOTONIC, &_bt0_{id});\n{pad}  int64_t _blim_{id} = ({ms_c});\n{pad}  int _bexceeded_{id} = 0;\n",
+                ));
+                if let Some(mc) = &mem_c {
+                    self.out.push_str(&format!(
+                        "{pad}  int64_t _bmem_lim_{id} = ({mc});\n{pad}  if (_bmem_lim_{id} > 0 && velox_rss_mb() > _bmem_lim_{id}) _bexceeded_{id} = 1;\n",
+                    ));
+                }
+                let saved = self.var_ty.clone();
+                self.out
+                    .push_str(&format!("{pad}  if (!_bexceeded_{id}) {{\n"));
+                for s in body {
+                    self.emit_stmt(s, ind + 2);
+                }
+                self.out.push_str(&format!(
+                    "{pad}    struct timespec _bt1_{id}; clock_gettime(CLOCK_MONOTONIC, &_bt1_{id});\n{pad}    int64_t _belapsed_{id} = (int64_t)((_bt1_{id}.tv_sec - _bt0_{id}.tv_sec) * 1000LL + (_bt1_{id}.tv_nsec - _bt0_{id}.tv_nsec) / 1000000LL);\n{pad}    if (_blim_{id} > 0 && _belapsed_{id} > _blim_{id}) _bexceeded_{id} = 1;\n",
+                ));
+                if mem_c.is_some() {
+                    self.out.push_str(&format!(
+                        "{pad}    if (_bmem_lim_{id} > 0 && velox_rss_mb() > _bmem_lim_{id}) _bexceeded_{id} = 1;\n",
+                    ));
+                }
+                self.out.push_str(&format!("{pad}  }}\n"));
+                self.var_ty = saved.clone();
+                if !else_body.is_empty() {
+                    self.out
+                        .push_str(&format!("{pad}  if (_bexceeded_{id}) {{\n"));
+                    for s in else_body {
+                        self.emit_stmt(s, ind + 2);
+                    }
+                    self.out.push_str(&format!("{pad}  }}\n"));
+                }
+                self.var_ty = saved;
+                self.out.push_str(&format!("{pad}}}\n"));
             }
             Stmt::Timeout {
                 ms,
@@ -2620,10 +2746,61 @@ static const char *velox_py_call_str(const char *module_name,
                     yt
                 }
             }
-            Expr::Match(_, arms) => arms
-                .first()
-                .map(|arm| self.expr_ty(&arm.value))
-                .unwrap_or(Ty::I64),
+            Expr::Match(scrutinee, arms) => {
+                let scrut_ty = self.expr_ty(scrutinee);
+                let mut result = Ty::I64;
+                if let Some(arm) = arms.first() {
+                    result = match (strip_located(&arm.value), &arm.pattern) {
+                        (Expr::Var(id), MatchPattern::Bind(b)) if id == b => scrut_ty.clone(),
+                        (Expr::Var(id), MatchPattern::Ok(b)) if id == b => {
+                            if let Ty::Result(ok_t, _) = &scrut_ty {
+                                (**ok_t).clone()
+                            } else {
+                                self.expr_ty(&arm.value)
+                            }
+                        }
+                        (Expr::Var(id), MatchPattern::Err(b)) if id == b => {
+                            if let Ty::Result(_, err_t) = &scrut_ty {
+                                (**err_t).clone()
+                            } else {
+                                self.expr_ty(&arm.value)
+                            }
+                        }
+                        (
+                            Expr::Var(id),
+                            MatchPattern::Variant {
+                                variant, bindings, ..
+                            },
+                        ) => {
+                            if let (Ty::Enum(ename), Some(idx)) =
+                                (&scrut_ty, bindings.iter().position(|b| b == id))
+                            {
+                                self.enum_defs
+                                    .get(ename)
+                                    .and_then(|en| en.variants.iter().find(|v| v.name == *variant))
+                                    .and_then(|v| v.fields.get(idx))
+                                    .cloned()
+                                    .unwrap_or_else(|| self.expr_ty(&arm.value))
+                            } else {
+                                self.expr_ty(&arm.value)
+                            }
+                        }
+                        (Expr::Var(id), MatchPattern::Struct { name, fields }) => {
+                            if let Some((fname, _)) = fields.iter().find(|(_, b)| b == id) {
+                                self.struct_fields
+                                    .get(name)
+                                    .and_then(|sf| sf.get(fname))
+                                    .cloned()
+                                    .unwrap_or_else(|| self.expr_ty(&arm.value))
+                            } else {
+                                self.expr_ty(&arm.value)
+                            }
+                        }
+                        _ => self.expr_ty(&arm.value),
+                    };
+                }
+                result
+            }
 
             Expr::Int(_) => Ty::I64,
             Expr::Float(_) => Ty::F64,
@@ -3077,6 +3254,21 @@ static const char *velox_py_call_str(const char *module_name,
                 let id = self.temp_counter;
                 self.temp_counter += 1;
                 let at_c = self.expr(at);
+
+                if let [single] = body.as_slice() {
+                    let ret_expr = match single {
+                        Stmt::Return(Some(ex)) | Stmt::Expr(ex) => Some(ex),
+                        _ => None,
+                    };
+                    if let Some(ex) = ret_expr {
+                        let seed_var = format!("_vdx_{id}");
+                        if let Some(dual_c) = try_emit_dual(ex, var, &seed_var, &self.var_ty) {
+                            return format!(
+                                "({{ velox_dual {seed_var} = {{ (double)({at_c}), 1.0 }}; ({dual_c}).d; }})"
+                            );
+                        }
+                    }
+                }
 
                 let mut free_vars = HashSet::new();
                 let mut bound = HashSet::new();
@@ -5471,6 +5663,32 @@ fn collect_stmt_tuples(
             Stmt::Lock { body, .. } | Stmt::Once(body) => {
                 collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
             }
+            Stmt::Checkpoint { every, body, .. } => {
+                if let Some(ev) = every {
+                    collect_expr_tuples(ev, var_ty, struct_fields, fn_ret, seen, out);
+                }
+                collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                collect_expr_tuples(time_ms, var_ty, struct_fields, fn_ret, seen, out);
+                if let Some(mm) = mem_mb {
+                    collect_expr_tuples(mm, var_ty, struct_fields, fn_ret, seen, out);
+                }
+                collect_stmt_tuples(body, &mut var_ty.clone(), struct_fields, fn_ret, seen, out);
+                collect_stmt_tuples(
+                    else_body,
+                    &mut var_ty.clone(),
+                    struct_fields,
+                    fn_ret,
+                    seen,
+                    out,
+                );
+            }
             Stmt::Timeout {
                 ms,
                 body,
@@ -5743,6 +5961,28 @@ fn analyze_parallel_block(
                 analyze_parallel_block(body, outer, &mut nested_locals, access)?;
             }
 
+            Stmt::Checkpoint { every, body, .. } => {
+                if let Some(ev) = every {
+                    count_parallel_reads(ev, outer, locals, access);
+                }
+                let mut b_locals = locals.clone();
+                analyze_parallel_block(body, outer, &mut b_locals, access)?;
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                count_parallel_reads(time_ms, outer, locals, access);
+                if let Some(mm) = mem_mb {
+                    count_parallel_reads(mm, outer, locals, access);
+                }
+                let mut b_locals = locals.clone();
+                analyze_parallel_block(body, outer, &mut b_locals, access)?;
+                let mut e_locals = locals.clone();
+                analyze_parallel_block(else_body, outer, &mut e_locals, access)?;
+            }
             Stmt::Timeout {
                 ms,
                 body,
@@ -6154,7 +6394,13 @@ fn infer_spawn_body_ret_ty(
             | Stmt::Once(b) => {
                 infer_spawn_body_ret_ty(b, &mut var_ty.clone(), struct_fields, fn_ret, found);
             }
-            Stmt::Timeout {
+            Stmt::Checkpoint { body, .. } => {
+                infer_spawn_body_ret_ty(body, &mut var_ty.clone(), struct_fields, fn_ret, found);
+            }
+            Stmt::Budget {
+                body, else_body, ..
+            }
+            | Stmt::Timeout {
                 body, else_body, ..
             }
             | Stmt::Transaction { body, else_body } => {
@@ -6339,6 +6585,25 @@ fn collect_free_vars_stmts(stmts: &[Stmt], bound: &mut HashSet<String>, out: &mu
             }
             Stmt::Defer(b) | Stmt::Trace(b) | Stmt::Lock { body: b, .. } | Stmt::Once(b) => {
                 collect_free_vars_stmts(b, &mut bound.clone(), out);
+            }
+            Stmt::Checkpoint { every, body, .. } => {
+                if let Some(ev) = every {
+                    collect_free_vars_expr(ev, bound, out);
+                }
+                collect_free_vars_stmts(body, &mut bound.clone(), out);
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                collect_free_vars_expr(time_ms, bound, out);
+                if let Some(mm) = mem_mb {
+                    collect_free_vars_expr(mm, bound, out);
+                }
+                collect_free_vars_stmts(body, &mut bound.clone(), out);
+                collect_free_vars_stmts(else_body, &mut bound.clone(), out);
             }
             Stmt::Timeout {
                 ms,
@@ -6557,7 +6822,13 @@ fn collect_assigned_outer_vars(
             | Stmt::Once(b) => {
                 collect_assigned_outer_vars(b, &mut bound.clone(), out);
             }
-            Stmt::Timeout {
+            Stmt::Checkpoint { body, .. } => {
+                collect_assigned_outer_vars(body, &mut bound.clone(), out);
+            }
+            Stmt::Budget {
+                body, else_body, ..
+            }
+            | Stmt::Timeout {
                 body, else_body, ..
             }
             | Stmt::Transaction { body, else_body } => {
@@ -6704,6 +6975,27 @@ fn stmt_calls_non_omp_safe(stmts: &[Stmt]) -> bool {
             | Stmt::Lock { body: b, .. }
             | Stmt::Once(b) => {
                 if stmt_calls_non_omp_safe(b) {
+                    return true;
+                }
+            }
+            Stmt::Checkpoint { every, body, .. } => {
+                if every.as_ref().is_some_and(expr_calls_non_omp_safe)
+                    || stmt_calls_non_omp_safe(body)
+                {
+                    return true;
+                }
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                if expr_calls_non_omp_safe(time_ms)
+                    || mem_mb.as_ref().is_some_and(expr_calls_non_omp_safe)
+                    || stmt_calls_non_omp_safe(body)
+                    || stmt_calls_non_omp_safe(else_body)
+                {
                     return true;
                 }
             }
@@ -6972,6 +7264,91 @@ fn wrap_foreign_code(lang: &str, env_args: &[(String, Expr)], code: &str) -> Str
         }
         _ => code.to_string(),
     }
+}
+
+fn try_emit_dual(
+    expr: &Expr,
+    var: &str,
+    seed_var: &str,
+    var_ty: &HashMap<String, Ty>,
+) -> Option<String> {
+    match strip_located(expr) {
+        Expr::Int(n) => Some(format!("((velox_dual){{ {}.0, 0.0 }})", n)),
+        Expr::Float(f) => Some(format!("((velox_dual){{ {:.17}, 0.0 }})", f)),
+        Expr::Var(name) => {
+            if name == var {
+                Some(seed_var.to_string())
+            } else if matches!(var_ty.get(name), Some(Ty::I64 | Ty::F64)) {
+                Some(format!(
+                    "((velox_dual){{ (double){}, 0.0 }})",
+                    c_var_name(name)
+                ))
+            } else {
+                None
+            }
+        }
+        Expr::Neg(inner) => {
+            let a = try_emit_dual(inner, var, seed_var, var_ty)?;
+            Some(format!("vd_neg({})", a))
+        }
+        Expr::Bin(lhs, op, rhs) => {
+            let a = try_emit_dual(lhs, var, seed_var, var_ty)?;
+            let b = try_emit_dual(rhs, var, seed_var, var_ty)?;
+            let f = match op {
+                BinOp::Add => "vd_add",
+                BinOp::Sub => "vd_sub",
+                BinOp::Mul => "vd_mul",
+                BinOp::Div => "vd_div",
+                _ => return None,
+            };
+            Some(format!("{}({}, {})", f, a, b))
+        }
+        Expr::Call(name, args) if args.len() == 1 && args[0].name.is_none() && !args[0].spread => {
+            let a = try_emit_dual(&args[0].value, var, seed_var, var_ty)?;
+            let f = match name.as_str() {
+                "sin" => "vd_sin",
+                "cos" => "vd_cos",
+                "exp" => "vd_exp",
+                "log" => "vd_log",
+                "sqrt" => "vd_sqrt",
+                "tanh" => "vd_tanh",
+                "abs" => "vd_abs",
+                _ => return None,
+            };
+            Some(format!("{}({})", f, a))
+        }
+        _ => None,
+    }
+}
+
+fn strip_outer_parens(s: &str) -> &str {
+    let mut cur = s.trim();
+    while cur.starts_with('(') && cur.ends_with(')') {
+        if cur.starts_with("({") && cur.ends_with("})") {
+            break;
+        }
+        let mut depth = 0i32;
+        let mut wraps_all = true;
+        for (i, ch) in cur.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && i + ch.len_utf8() < cur.len() {
+                        wraps_all = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wraps_all && depth == 0 {
+            cur = cur[1..cur.len() - 1].trim();
+        } else {
+            break;
+        }
+    }
+    cur
 }
 
 #[cfg(test)]

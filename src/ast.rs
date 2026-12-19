@@ -252,6 +252,17 @@ pub enum Stmt {
         body: Vec<Stmt>,
     },
     Once(Vec<Stmt>),
+    Checkpoint {
+        path: String,
+        every: Option<Expr>,
+        body: Vec<Stmt>,
+    },
+    Budget {
+        time_ms: Expr,
+        mem_mb: Option<Expr>,
+        body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
     Timeout {
         ms: Expr,
         body: Vec<Stmt>,
@@ -293,6 +304,7 @@ pub struct FnDef {
     pub origin: String,
     pub is_extern: bool, // Marks an FFI function
     pub cached: bool,
+    pub memo_disk: bool,
     pub is_pure: bool,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,

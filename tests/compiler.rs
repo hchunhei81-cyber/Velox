@@ -4147,6 +4147,7 @@ fn test_checkpoint_memo_disk_and_tensor_shape_annotations() {
     let case = Case::new(
         r#"
 import std.ml;
+import std.fs;
 
 memo_disk fn doubled(n: i64) -> i64 {
     return n * 2;
@@ -4162,16 +4163,76 @@ fn mat_sum(w: matrix[2, 2]) -> f64 {
 
 fn main() -> void {
     let mut total: f64 = 0.0;
-    checkpoint "state.json" every 2 {
+    checkpoint "/tmp/velox_test_ckpt.json" every 1 {
         total = shape_sum([1.0, 2.0, 3.0]);
     }
     println(total);
     println(mat_sum([1.0, 2.0, 3.0, 4.0]));
     println(doubled(21));
+    assert(fs_exists("/tmp/velox_test_ckpt.json"));
+    let _rm = fs_remove("/tmp/velox_test_ckpt.json");
 }
 "#,
     );
     let out = case.compile_and_run();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "12\n10\n42\n");
+
+    let missing_fs = Case::new("fn main() -> void { checkpoint \"x.json\" { } }").compile();
+    assert!(
+        !missing_fs.status.success() && stderr(&missing_fs).contains("E0504"),
+        "expected E0504, got: {}",
+        stderr(&missing_fs)
+    );
+
+    let shape_err =
+        Case::new("import std.ml; fn main() -> void { let v: tensor[3] = [1.0, 2.0]; }").compile();
+    assert!(
+        !shape_err.status.success() && stderr(&shape_err).contains("E0308"),
+        "expected E0308 shape mismatch, got: {}",
+        stderr(&shape_err)
+    );
+}
+
+#[test]
+fn test_match_expr_type_inference_without_annotation() {
+    let out = Case::new(
+        r#"
+import std.fs;
+
+fn main() -> void {
+    let path = "/tmp/velox_match_infer.txt";
+    let _w = fs_write(path, "inferred-ok");
+    let data = match fs_read(path) {
+        Ok(s) => s,
+        Err(e) => e,
+    };
+    let _rm = fs_remove(path);
+    println(data);
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "inferred-ok\n");
+}
+
+#[test]
+fn test_grad_exact_dual_derivative() {
+    let out = Case::new(
+        r#"
+import std.ml;
+
+fn main() -> void {
+    let a: f64 = 2.0;
+    let d1 = grad(w: 3.0) { return w * w + a * w + 1.0; };
+    println(d1);
+    let d2 = grad(x: 2.0) { return (x * x + 1.0) / (x + 2.0); };
+    println(d2);
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "8\n0.6875\n");
 }

@@ -913,6 +913,9 @@ impl Checker {
     }
 
     fn check_fn_body_inner(&self, f: &mut FnDef) -> Result<(), String> {
+        if f.memo_disk {
+            self.require_std("fs", "memo_disk")?;
+        }
         if f.cached {
             if f.name == "main" {
                 return Err("E0308: `cache` cannot be applied to `main`".into());
@@ -1248,6 +1251,31 @@ impl Checker {
             }
             Stmt::Lock { body, .. } | Stmt::Once(body) => {
                 for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Checkpoint { every, body, .. } => {
+                if let Some(ev) = every {
+                    self.resolve_expr_types(ev, alias_map, enum_names, tp_names)?;
+                }
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                self.resolve_expr_types(time_ms, alias_map, enum_names, tp_names)?;
+                if let Some(mm) = mem_mb {
+                    self.resolve_expr_types(mm, alias_map, enum_names, tp_names)?;
+                }
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+                for st in else_body {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
                 }
             }
@@ -1765,6 +1793,31 @@ impl Checker {
             }
             Stmt::Lock { body, .. } | Stmt::Once(body) => {
                 for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::Checkpoint { every, body, .. } => {
+                if let Some(ev) = every {
+                    self.subst_expr(ev, map);
+                }
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                self.subst_expr(time_ms, map);
+                if let Some(mm) = mem_mb {
+                    self.subst_expr(mm, map);
+                }
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+                for st in else_body {
                     self.subst_stmt(st, map);
                 }
             }
@@ -3168,6 +3221,55 @@ impl Checker {
             Stmt::Once(body) => {
                 let mut child = env.clone();
                 self.check_block(body, &mut child, ret, origin, parallel)?;
+                Ok(false)
+            }
+            Stmt::Checkpoint { every, body, .. } => {
+                self.require_std("fs", "checkpoint")?;
+                if let Some(ev) = every {
+                    if self.check_expr_expected(ev, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
+                        self.mark_error_span(expr_span(ev));
+                        return Err("E0308: `checkpoint ... every` interval must be i64".into());
+                    }
+                }
+                let mut child = env.clone();
+                self.check_block(body, &mut child, ret, origin, parallel)?;
+                Ok(false)
+            }
+            Stmt::Budget {
+                time_ms,
+                mem_mb,
+                body,
+                else_body,
+            } => {
+                self.require_std("async", "budget")?;
+                if self.check_expr_expected(time_ms, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
+                    self.mark_error_span(expr_span(time_ms));
+                    return Err("E0308: `budget(time: ...)` must be i64".into());
+                }
+                if let Some(mm) = mem_mb {
+                    if self.check_expr_expected(mm, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
+                        self.mark_error_span(expr_span(mm));
+                        return Err("E0308: `budget(mem_mb: ...)` must be i64".into());
+                    }
+                }
+                let prev_timeout = self.in_timeout.get();
+                let prev_loop = self.loop_depth.get();
+                let prev_tx = self.tx_depth.get();
+                let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
+                self.in_timeout.set(true);
+                self.loop_depth.set(0);
+                self.tx_depth.set(0);
+                let mut child_body = env.clone();
+                let body_res = self.check_block(body, &mut child_body, ret, origin, parallel);
+                *self.loop_stack.borrow_mut() = prev_stack;
+                self.loop_depth.set(prev_loop);
+                self.tx_depth.set(prev_tx);
+                self.in_timeout.set(prev_timeout);
+                body_res?;
+                if !else_body.is_empty() {
+                    let mut child_else = env.clone();
+                    self.check_block(else_body, &mut child_else, ret, origin, parallel)?;
+                }
                 Ok(false)
             }
             Stmt::Timeout {

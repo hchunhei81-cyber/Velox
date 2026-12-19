@@ -11,6 +11,7 @@ pub struct Parser {
     struct_names: HashSet<String>,
     mod_names: HashSet<String>,
     current_mod_prefix: Vec<String>,
+    last_shape_dims: Option<Vec<usize>>,
 }
 
 impl Parser {
@@ -54,6 +55,7 @@ impl Parser {
             struct_names,
             mod_names,
             current_mod_prefix: Vec::new(),
+            last_shape_dims: None,
         }
     }
 
@@ -283,10 +285,25 @@ impl Parser {
     fn base_ty(&mut self) -> Result<Ty, String> {
         if matches!(self.peek(), Tok::Tensor | Tok::Matrix) {
             self.bump();
+            let mut dims = Vec::new();
+            let mut all_const = true;
             if *self.peek() == Tok::LBracket {
                 self.bump();
                 while *self.peek() != Tok::RBracket {
-                    let _dim = self.expr()?;
+                    let dim_expr = self.expr()?;
+                    let dim_inner = match dim_expr {
+                        Expr::Located(b, _) => *b,
+                        other => other,
+                    };
+                    if let Expr::Int(n) = dim_inner {
+                        if n > 0 {
+                            dims.push(n as usize);
+                        } else {
+                            all_const = false;
+                        }
+                    } else {
+                        all_const = false;
+                    }
                     if *self.peek() == Tok::Comma {
                         self.bump();
                     } else {
@@ -295,6 +312,11 @@ impl Parser {
                 }
                 self.eat(&Tok::RBracket)?;
             }
+            self.last_shape_dims = if all_const && !dims.is_empty() {
+                Some(dims)
+            } else {
+                None
+            };
             return Ok(Ty::List(Box::new(Ty::F64)));
         }
         if *self.peek() == Tok::Amp {
@@ -521,6 +543,7 @@ impl Parser {
             let mut pre_trace = false;
             let mut pre_pure = false;
             let mut pre_cached = false;
+            let mut pre_memo_disk = false;
             while matches!(self.peek(), Tok::Trace | Tok::Pure | Tok::Cache)
                 || matches!(self.peek(), Tok::Ident(s) if s == "memo_disk")
             {
@@ -528,7 +551,10 @@ impl Parser {
                     Tok::Trace => pre_trace = true,
                     Tok::Pure => pre_pure = true,
                     Tok::Cache => pre_cached = true,
-                    Tok::Ident(_) => pre_cached = true,
+                    Tok::Ident(_) => {
+                        pre_cached = true;
+                        pre_memo_disk = true;
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -552,7 +578,10 @@ impl Parser {
                     Tok::Trace => pre_trace = true,
                     Tok::Pure => pre_pure = true,
                     Tok::Cache => pre_cached = true,
-                    Tok::Ident(_) => pre_cached = true,
+                    Tok::Ident(_) => {
+                        pre_cached = true;
+                        pre_memo_disk = true;
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -811,6 +840,7 @@ impl Parser {
                     f.name = self.qualify_name(&f.name);
                     if pre_cached {
                         f.cached = true;
+                        f.memo_disk = pre_memo_disk;
                     }
                     if pre_pure {
                         f.is_pure = true;
@@ -902,6 +932,7 @@ impl Parser {
             origin: String::new(),
             is_extern: false,
             cached: false,
+            memo_disk: false,
             is_pure: false,
             requires,
             ensures,
@@ -1020,6 +1051,7 @@ impl Parser {
             origin: String::new(),
             is_extern: false,
             cached,
+            memo_disk: false,
             is_pure,
             requires,
             ensures,
@@ -1134,14 +1166,32 @@ impl Parser {
                         init,
                     });
                 }
+                self.last_shape_dims = None;
                 let ty = if *self.peek() == Tok::Colon {
                     self.bump();
                     Some(self.ty()?)
                 } else {
                     None
                 };
+                let expected_shape = self.last_shape_dims.take();
                 self.eat(&Tok::Eq)?;
                 let init = self.expr()?;
+                let init_inner = match &init {
+                    Expr::Located(b, _) => b.as_ref(),
+                    other => other,
+                };
+                if let (Some(dims), Expr::Array(items)) = (&expected_shape, init_inner) {
+                    let expected_len: usize = dims.iter().product();
+                    if items.len() != expected_len {
+                        self.error_span = self.last_span;
+                        return Err(format!(
+                            "E0308: shape mismatch: expected {} elements for shape {:?}, got {}",
+                            expected_len,
+                            dims,
+                            items.len()
+                        ));
+                    }
+                }
                 self.eat(&Tok::Semi)?;
                 Ok(Stmt::Let {
                     name,
@@ -1398,13 +1448,18 @@ impl Parser {
                     ) =>
             {
                 self.bump();
-                let _path = self.bump();
-                if matches!(self.peek(), Tok::Ident(s) if s == "every") {
+                let path = match self.bump() {
+                    Tok::Str(s) => s,
+                    _ => unreachable!(),
+                };
+                let every = if matches!(self.peek(), Tok::Ident(s) if s == "every") {
                     self.bump();
-                    let _interval = self.expr()?;
-                }
+                    Some(self.expr()?)
+                } else {
+                    None
+                };
                 let body = self.block()?;
-                Ok(Stmt::If(Expr::Bool(true), body, Vec::new()))
+                Ok(Stmt::Checkpoint { path, every, body })
             }
             Tok::Ident(kw)
                 if kw == "budget"
@@ -1413,13 +1468,14 @@ impl Parser {
                 self.bump();
                 self.eat(&Tok::LParen)?;
                 let mut time_ms: Option<Expr> = None;
+                let mut mem_mb: Option<Expr> = None;
                 while *self.peek() != Tok::RParen {
                     let key = self.ident()?;
                     self.eat(&Tok::Colon)?;
                     let val = self.expr()?;
                     match key.as_str() {
                         "time" => time_ms = Some(val),
-                        "mem_mb" => { /* reserved memory limit annotation */ }
+                        "mem_mb" => mem_mb = Some(val),
                         other => {
                             return Err(format!(
                                 "E0103: unknown `budget` field `{other}` (expected `time` or `mem_mb`)"
@@ -1433,7 +1489,7 @@ impl Parser {
                     }
                 }
                 self.eat(&Tok::RParen)?;
-                let ms = time_ms.unwrap_or(Expr::Int(30000));
+                let time_ms = time_ms.unwrap_or(Expr::Int(30000));
                 let body = self.block()?;
                 let else_body = if *self.peek() == Tok::Else {
                     self.bump();
@@ -1441,8 +1497,9 @@ impl Parser {
                 } else {
                     Vec::new()
                 };
-                Ok(Stmt::Timeout {
-                    ms,
+                Ok(Stmt::Budget {
+                    time_ms,
+                    mem_mb,
                     body,
                     else_body,
                 })

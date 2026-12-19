@@ -405,6 +405,10 @@ memo_disk fn memo_double(n: i64) -> i64 {
     return n * 2;
 }
 
+memo_disk fn memo_label(n: i64) -> str {
+    return format("memo-key-{}", n);
+}
+
 fn shape_vector_sum(x: tensor[3]) -> f64 {
     return tensor_sum(x);
 }
@@ -782,25 +786,42 @@ fn main() {
     println(fb_val);
 
     let mut budgeted: i64 = 0;
-    budget(time: 500, mem_mb: 64) {
+    budget(time: 500, mem_mb: 512) {
         budgeted = memo_double(21);
     } else {
         budgeted = -1;
     }
-    println("Budget + memo_disk:");
+    println("Budget (live RSS) + memo_disk (i64 & str):");
     println(budgeted);
+    println(memo_label(42));
+
+    let dual_q = grad(x: 2.0) { return (x * x + 1.0) / (x + 2.0); };
+    println("Exact Dual-number AD d/dx ((x^2+1)/(x+2)) at x=2:");
+    println(dual_q);
 
     let mut ckpt_sum: f64 = 0.0;
-    checkpoint "complex_state.json" every 1 {
-        ckpt_sum = shape_vector_sum([1.0, 2.0, 3.0]) + shape_matrix_sum([1.0, 2.0, 3.0, 4.0]);
+    let ckpt_path = "/tmp/velox_complex_ckpt.json";
+    checkpoint "/tmp/velox_complex_ckpt.json" every 1 {
+        let v: tensor[3] = [1.0, 2.0, 3.0];
+        let m: matrix[2, 2] = [1.0, 2.0, 3.0, 4.0];
+        ckpt_sum = shape_vector_sum(v) + shape_matrix_sum(m);
     }
-    println("Checkpoint + shape annotations:");
+    println("Checkpoint (atomic JSON) + shape annotations:");
     println(ckpt_sum);
+    if fs_exists(ckpt_path) {
+        let ckpt_json = match fs_read(ckpt_path) {
+            Ok(s) => s,
+            Err(e) => e,
+        };
+        println("Checkpoint file persisted:");
+        println(ckpt_json);
+        let _ckpt_rm = fs_remove(ckpt_path);
+    }
 
     let fs_path = "/tmp/velox_complex_fs_demo.txt";
     let _fs_w = fs_write(fs_path, "velox-fs-ok");
     if fs_exists(fs_path) {
-        let fs_data: str = match fs_read(fs_path) {
+        let fs_data = match fs_read(fs_path) {
             Ok(data) => data,
             Err(e) => e,
         };

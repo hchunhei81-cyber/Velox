@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.1.0] - 2026-12-19
+
+### Feature Deepening & Performance
+- **Concurrent Warm Foreign Worker Pool**: Upgraded `capture python` and `capture js` to 4-worker round-robin persistent pools (`velox_py_pool` / `velox_js_pool`) with `pthread_mutex_trylock`, `poll()` timeout enforcement, and automatic `posix_spawnp` fallback.
+- **Exact Dual-Number Forward-Mode AD (`grad`)**: Added `velox_dual` emitter for pure scalar expressions (`+`, `-`, `*`, `/`, unary `-`, `sin`/`cos`/`exp`/`log`/`sqrt`/`tanh`/`abs`) with automatic 4th-order Richardson fallback.
+- **Real `checkpoint`, `memo_disk`, and `budget(mem_mb)` Semantics**:
+  - `checkpoint "<path>" every N { ... }` atomically writes `{"iter": N, "ts": <unix>}` via temp file + `rename()` and enforces `import std.fs;` (`E0504`).
+  - `memo_disk fn` persists `i64`/`f64`/`bool`/`str` results to disk with optional `VELOX_MEMO_TTL_SEC` expiration and enforces `import std.fs;` (`E0504`).
+  - `budget(time: ms, mem_mb: mb)` uses live RSS (`mach_task_basic_info` on macOS, `/proc/self/statm` on Linux) and enforces `import std.async;` (`E0504`).
+  - Compile-time array-literal shape checking (`E0308`) for `tensor[N]` / `matrix[R, C]`.
+- **Codegen & LSP Polish**:
+  - Fixed `expr_ty(Expr::Match)` pattern-variable type inference (`let data = match fs_read(path) { Ok(s) => s, Err(e) => e };` needs no `: str`).
+  - Eliminated Clang `-Wparentheses-equality` warnings via `strip_outer_parens` (preserving GNU statement expressions).
+  - Added mtime-keyed incremental import parse cache in `src/lib.rs` for `velox-lsp`.
+  - Added `velox_arena` bump-allocator preamble helper.
+
 ## [2.0.0] - 2026-12-19
 
 ### Breaking Changes

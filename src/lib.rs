@@ -130,6 +130,16 @@ fn extract_local_vx_imports(source: &str) -> Vec<String> {
     imports
 }
 
+type CachedImportEntry = (Option<std::time::SystemTime>, String, Option<ast::Program>);
+
+fn import_parse_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedImportEntry>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedImportEntry>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn load_imported_vx_decls(
     base_dir: &std::path::Path,
     source: &str,
@@ -142,17 +152,38 @@ fn load_imported_vx_decls(
         if !visited.insert(canonical.clone()) {
             continue;
         }
-        let Ok(imp_src) = std::fs::read_to_string(&canonical) else {
-            continue;
+        let mtime = std::fs::metadata(&canonical)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let cached = import_parse_cache().lock().ok().and_then(|map| {
+            map.get(&canonical).and_then(|(c_mtime, c_src, c_prog)| {
+                if *c_mtime == mtime && mtime.is_some() {
+                    Some((c_src.clone(), c_prog.clone()))
+                } else {
+                    None
+                }
+            })
+        });
+        let (imp_src, imp_prog_opt) = if let Some(hit) = cached {
+            hit
+        } else {
+            let Ok(src) = std::fs::read_to_string(&canonical) else {
+                continue;
+            };
+            let masked = mask_local_imports(&src);
+            let parsed = lexer::Lexer::new(&masked)
+                .tokenize_spanned()
+                .ok()
+                .and_then(|tokens| parser::Parser::new_spanned(tokens).program_with_span().ok());
+            if let Ok(mut map) = import_parse_cache().lock() {
+                map.insert(canonical.clone(), (mtime, src.clone(), parsed.clone()));
+            }
+            (src, parsed)
         };
         if let Some(imp_dir) = canonical.parent() {
             load_imported_vx_decls(imp_dir, &imp_src, visited, out);
         }
-        let masked = mask_local_imports(&imp_src);
-        let Ok(tokens) = lexer::Lexer::new(&masked).tokenize_spanned() else {
-            continue;
-        };
-        let Ok(mut imp_prog) = parser::Parser::new_spanned(tokens).program_with_span() else {
+        let Some(mut imp_prog) = imp_prog_opt else {
             continue;
         };
         let imp_origin = canonical.to_string_lossy().to_string();
