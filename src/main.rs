@@ -8,9 +8,10 @@ fn main() {
 
     if args.len() >= 2 && (args[1] == "--help" || args[1] == "-h") {
         println!("Velox compiler {}", env!("CARGO_PKG_VERSION"));
-        println!("\nUsage:");
-        println!("  veloxc <file.vx> [-o <output>]");
-        println!("  veloxc <file.vx> --check [--error-format=json]");
+        println!("Usage:");
+        println!("  veloxc <file.vx> [-o <output>] [--safe-mode] [--deny-exec] [--deny-fs-write] [--sanitize]");
+        println!("  veloxc <file.vx> --check [--error-format=json] [--safe-mode]");
+        println!("  veloxc symbols <file.vx> [--json]");
         println!("  veloxc test <file.vx> | veloxc <file.vx> --test");
         println!("  veloxc <file.vx> --py [-o <output-dir>]");
         println!("  veloxc pkg <init|add|list> ...");
@@ -27,6 +28,25 @@ fn main() {
 
     if args.len() >= 3 && args[1] == "--explain" {
         explain(&args[2]);
+        return;
+    }
+
+    if args.len() >= 2 && args[1] == "symbols" {
+        let Some(path) = args.iter().skip(2).find(|a| !a.starts_with('-')) else {
+            eprintln!("usage: veloxc symbols <file.vx> [--json]");
+            process::exit(1);
+        };
+        match driver::symbols_json(path) {
+            Ok(json) => println!("{}", json),
+            Err(e) => {
+                report_cli_err(
+                    &e,
+                    args.iter()
+                        .any(|a| a == "--json" || a == "--error-format=json"),
+                );
+                process::exit(1);
+            }
+        }
         return;
     }
 
@@ -146,6 +166,39 @@ fn main() {
     let json_errors = args
         .iter()
         .any(|a| a == "--error-format=json" || a == "--json");
+    let safe_mode = args.iter().any(|a| a == "--safe-mode");
+    let deny_exec = args.iter().any(|a| a == "--deny-exec");
+    let deny_fs_write = args.iter().any(|a| a == "--deny-fs-write");
+    let foreign_inherit_env = args.iter().any(|a| a == "--foreign-inherit-env");
+    let allowed_foreign_langs = args.iter().find_map(|a| {
+        a.strip_prefix("--allow-foreign=").map(|list| {
+            list.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<std::collections::HashSet<String>>()
+        })
+    });
+    let sanitize = args.iter().any(|a| a == "--sanitize");
+    let debug_info = args.iter().any(|a| a == "-g" || a == "--debug");
+    let protect = args.iter().any(|a| a == "--protect" || a == "--obfuscate");
+    let keep_c = args.iter().any(|a| a == "--keep-c");
+    if protect && debug_info {
+        eprintln!("error: --protect/--obfuscate cannot be combined with -g/--debug");
+        process::exit(1);
+    }
+    let compile_opts = driver::CompileOptions {
+        policy: veloxc::types::SafetyPolicy {
+            deny_exec: deny_exec || safe_mode,
+            deny_fs_write: deny_fs_write || safe_mode,
+            safe_mode,
+            allowed_foreign_langs,
+            foreign_inherit_env,
+        },
+        sanitize,
+        debug_info,
+        protect,
+        keep_c,
+    };
 
     let mut src_opt: Option<&String> = None;
     let mut idx = 1;
@@ -195,7 +248,7 @@ fn main() {
     }
 
     if check_only {
-        match driver::check(src_path) {
+        match driver::check_with_options(src_path, compile_opts) {
             Ok(_) => {
                 if json_errors {
                     println!("{{\"status\":\"ok\"}}");
@@ -219,7 +272,7 @@ fn main() {
         }
     });
 
-    match driver::compile(src_path, &out) {
+    match driver::compile_with_options(src_path, &out, compile_opts) {
         Ok(_) => {
             if json_errors {
                 println!("{}", serde_json::json!({ "status": "ok", "output": out }));
@@ -264,6 +317,7 @@ fn report_cli_err(err: &str, json_mode: bool) {
     } else {
         (None, rest)
     };
+    let hint = suggest_fix_hint(code, message);
     eprintln!(
         "{}",
         serde_json::json!({
@@ -273,8 +327,33 @@ fn report_cli_err(err: &str, json_mode: bool) {
             "line": line,
             "col": col,
             "message": message,
+            "hint": hint,
         })
     );
+}
+
+fn suggest_fix_hint(code: Option<&str>, message: &str) -> Option<&'static str> {
+    if message.contains("equality comparison") {
+        return Some("For string comparison, use `str_eq(a, b)` instead of `==`.");
+    }
+    if message.contains("immutable variable") || message.contains("cannot modify") {
+        return Some("Declare the binding with `let mut` (or `tensor mut` / `matrix mut`).");
+    }
+    if message.contains("non-exhaustive `match`") {
+        return Some("Add the missing variant arm(s) or a fallback `_ => ...` arm.");
+    }
+    if message.contains("mixed `i64` and `f64`") {
+        return Some("Convert explicitly using `x as f64` or `x as i64`.");
+    }
+    if message.contains("pure") || message.contains("sandbox") || message.contains("--safe-mode") {
+        return Some("Move side-effecting I/O or foreign blocks outside `pure`/`sandbox`, or compile without `--safe-mode`.");
+    }
+    match code {
+        Some("E0310") => Some("Ensure the divisor is non-zero before dividing or taking modulo."),
+        Some("E0406") => Some("Cover all enum/Result/bool cases or add a wildcard `_` arm."),
+        Some("E0504") => Some("Add the required `import std.<module>;` at the top of the file (see `veloxc --explain E0504`)."),
+        _ => None,
+    }
 }
 
 fn find_after(args: &[String], flag: &str) -> Option<String> {
@@ -301,16 +380,21 @@ fn explain(code: &str) {
         "E0308" => Some(include_str!("../docs/errors/E0308.md")),
         "E0309" => Some(include_str!("../docs/errors/E0309.md")),
         "E0310" => Some(include_str!("../docs/errors/E0310.md")),
+        "E0311" => Some(include_str!("../docs/errors/E0311.md")),
+        "E0312" => Some(include_str!("../docs/errors/E0312.md")),
         "E0400" => Some(include_str!("../docs/errors/E0400.md")),
         "E0401" => Some(include_str!("../docs/errors/E0401.md")),
         "E0402" => Some(include_str!("../docs/errors/E0402.md")),
         "E0403" => Some(include_str!("../docs/errors/E0403.md")),
         "E0404" => Some(include_str!("../docs/errors/E0404.md")),
         "E0405" => Some(include_str!("../docs/errors/E0405.md")),
+        "E0406" => Some(include_str!("../docs/errors/E0406.md")),
         "E0500" => Some(include_str!("../docs/errors/E0500.md")),
         "E0501" => Some(include_str!("../docs/errors/E0501.md")),
         "E0502" => Some(include_str!("../docs/errors/E0502.md")),
         "E0503" => Some(include_str!("../docs/errors/E0503.md")),
+        "E0504" => Some(include_str!("../docs/errors/E0504.md")),
+        "E0505" => Some(include_str!("../docs/errors/E0505.md")),
         "E0601" => Some(include_str!("../docs/errors/E0601.md")),
         "E0602" => Some(include_str!("../docs/errors/E0602.md")),
         "E0603" => Some(include_str!("../docs/errors/E0603.md")),

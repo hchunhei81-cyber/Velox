@@ -1,4 +1,4 @@
-use crate::ast::{Program, Ty};
+use crate::ast::{GenericParam, Program, Ty};
 use crate::lexer;
 use crate::parser;
 
@@ -9,13 +9,44 @@ fn ty_name(t: &Ty) -> String {
         Ty::Bool => "bool".into(),
         Ty::Str => "str".into(),
         Ty::Void => "void".into(),
+        Ty::Any => "any".into(),
+        Ty::Range => "Range".into(),
         Ty::Struct(n) | Ty::Enum(n) | Ty::TypeParam(n) => n.clone(),
+        Ty::GenericStruct(n, args) => {
+            let inner: Vec<String> = args.iter().map(ty_name).collect();
+            format!("{}<{}>", n, inner.join(", "))
+        }
         Ty::List(inner) => format!("[{}]", ty_name(inner)),
+        Ty::Option(inner) => format!("{}?", ty_name(inner)),
         Ty::Result(ok, err) => format!("Result<{}, {}>", ty_name(ok), ty_name(err)),
+        Ty::Union(items) => items.iter().map(ty_name).collect::<Vec<_>>().join(" | "),
+        Ty::Tuple(items) => {
+            let inner: Vec<String> = items.iter().map(ty_name).collect();
+            format!("({})", inner.join(", "))
+        }
+        Ty::Ref(inner) => format!("&{}", ty_name(inner)),
+        Ty::MutRef(inner) => format!("&mut {}", ty_name(inner)),
+        Ty::Task(inner) => format!("Task<{}>", ty_name(inner)),
         Ty::HashMap => "HashMap".into(),
         Ty::HashSet => "HashSet".into(),
-        other => format!("{:?}", other),
     }
+}
+
+fn fmt_generics(params: &[GenericParam]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = params
+        .iter()
+        .map(|gp| {
+            if gp.bounds.is_empty() {
+                gp.name.clone()
+            } else {
+                format!("{}: {}", gp.name, gp.bounds.join(" + "))
+            }
+        })
+        .collect();
+    format!("<{}>", parts.join(", "))
 }
 
 pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
@@ -32,10 +63,27 @@ pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
         md.push('\n');
     }
 
+    if !prog.statics.is_empty() {
+        md.push_str("## Statics\n\n");
+        for st in &prog.statics {
+            let kw = if st.mut_ { "static mut" } else { "static" };
+            if let Some(ref ty) = st.ty {
+                md.push_str(&format!("- `{} {}: {}`\n", kw, st.name, ty_name(ty)));
+            } else {
+                md.push_str(&format!("- `{} {}`\n", kw, st.name));
+            }
+        }
+        md.push('\n');
+    }
+
     if !prog.structs.is_empty() {
         md.push_str("## Structs\n\n");
         for s in &prog.structs {
-            md.push_str(&format!("### `struct {}`\n\n", s.name));
+            md.push_str(&format!(
+                "### `struct {}{}`\n\n",
+                s.name,
+                fmt_generics(&s.type_params)
+            ));
             for f in &s.fields {
                 md.push_str(&format!("- `{}: {}`\n", f.0, ty_name(&f.1)));
             }
@@ -80,6 +128,32 @@ pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
         }
     }
 
+    if !prog.impls.is_empty() {
+        md.push_str("## Implementations\n\n");
+        for im in &prog.impls {
+            let header = match &im.trait_name {
+                Some(tr) => format!("impl {} for {}", tr, im.target_name),
+                None => format!("impl {}", im.target_name),
+            };
+            md.push_str(&format!("### `{}`\n\n", header));
+            for m in &im.methods {
+                let ps: Vec<String> = m
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.0, ty_name(&p.1)))
+                    .collect();
+                md.push_str(&format!(
+                    "- `fn {}{}({}) -> {}`\n",
+                    m.name,
+                    fmt_generics(&m.type_params),
+                    ps.join(", "),
+                    ty_name(&m.ret)
+                ));
+            }
+            md.push('\n');
+        }
+    }
+
     if !prog.fns.is_empty() {
         md.push_str("## Functions\n\n");
         for f in &prog.fns {
@@ -88,14 +162,27 @@ pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
                 .iter()
                 .map(|p| format!("{}: {}", p.0, ty_name(&p.1)))
                 .collect();
-            let prefix = if f.cached { "cache fn" } else { "fn" };
+            let prefix = match (f.is_pure, f.cached) {
+                (true, true) => "pure cache fn",
+                (true, false) => "pure fn",
+                (false, true) => "cache fn",
+                (false, false) => "fn",
+            };
             md.push_str(&format!(
-                "### `{} {}({}) -> {}`\n\n",
+                "### `{} {}{}({}) -> {}`\n\n",
                 prefix,
                 f.name,
+                fmt_generics(&f.type_params),
                 ps.join(", "),
                 ty_name(&f.ret)
             ));
+            if !f.requires.is_empty() || !f.ensures.is_empty() {
+                md.push_str(&format!(
+                    "- Contracts: {} `require`, {} `ensure`\n\n",
+                    f.requires.len(),
+                    f.ensures.len()
+                ));
+            }
         }
     }
 

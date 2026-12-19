@@ -21,20 +21,20 @@ pub fn add(a: i64, b: i64) -> i64 {
 VX
 
 cat > "$WORK/duplicate.vx" <<'VX'
-using "math.vx";
-using "math.vx";
+import "math.vx";
+import "math.vx";
 fn main() {
     println(add(20, 22));
 }
 VX
 
 cat > "$WORK/cycle-a.vx" <<'VX'
-using "cycle-b.vx";
+import "cycle-b.vx";
 fn main() {}
 VX
 
 cat > "$WORK/cycle-b.vx" <<'VX'
-using "cycle-a.vx";
+import "cycle-a.vx";
 VX
 
 cat > "$WORK/single.vx" <<'VX'
@@ -206,12 +206,12 @@ fn main() {
 VX
 
 cat > "$HARNESS" <<VX
-using "lexer.vx";
-using "ast.vx";
-using "parser.vx";
-using "types.vx";
-using "codegen.vx";
-using "driver.vx";
+import "lexer.vx";
+import "ast.vx";
+import "parser.vx";
+import "types.vx";
+import "codegen.vx";
+import "driver.vx";
 
 fn main() {
     if compile_file("$WORK/single.vx", "$WORK/single") {

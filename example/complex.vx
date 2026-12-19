@@ -1,8 +1,33 @@
-using "fast_math.vx";
-import math;
+import "fast_math.vx";
+import py.math;
+import py.cmath;
+import std.foreign;
+import std.async;
+import std.ml;
+import std.safety;
+import std.math;
+import std.io;
+import std.collections;
+import std.bench;
 
 type SampleId = i64;
 type LegacyNoValue = void;
+
+static BASE_BIAS: i64 = 7;
+
+mod security_mod {
+    pub pure fn safe_scale(x: i64) -> i64
+        require x >= 0
+        ensure result == x * 2
+    {
+        invariant x >= 0;
+        return x * 2;
+    }
+}
+
+test "all-keywords-contract-smoke" {
+    assert(security_mod::safe_scale(21) == 42, "module pure contract test");
+}
 
 enum Quality {
     Accepted,
@@ -35,12 +60,12 @@ struct AnalysisReport {
 
 struct PipelineReport {
     item_count: i64,
-    fused_energy: i64,
-    shard_sum: i64,
-    shard_count: i64,
+    squared_energy: i64,
+    batch_sum: i64,
+    batch_count: i64,
     mean_value: f64,
     trace_checksum: i64,
-    pulse_checksum: i64
+    paced_checksum: i64
 }
 
 impl Scoreable for Sample {
@@ -64,9 +89,10 @@ cache fn fibonacci_cached(count: i64) -> i64 {
     return fibonacci_cached(count - 1) + fibonacci_cached(count - 2);
 }
 
-fn classify_switch(code: i64) -> str {
-    return switch code {
-        1, 2 => "low",
+fn classify_code(code: i64) -> str {
+    return match code {
+        1 => "low",
+        2 => "low",
         3 => "medium",
         _ => "high",
     };
@@ -303,11 +329,11 @@ fn add_constrained<T>(left: T, right: T) where T: Numeric -> T {
     return left + right;
 }
 
-async fn immediate_value() -> i64 {
+fn immediate_value() -> i64 {
     return 40;
 }
 
-async fn analyze_immediately(sample_count: i64) -> AnalysisReport {
+fn analyze_immediately(sample_count: i64) -> AnalysisReport {
     return analyze(sample_count);
 }
 
@@ -323,52 +349,67 @@ trace fn traced_value(value: i64) -> i64 {
     return checksum;
 }
 
-fn fused_total(values: [i64], minimum: i64) -> i64 {
-    seal minimum_square: i64 = minimum * minimum;
-    return fuse values {
-        map value * value;
-        filter value > minimum_square;
-        reduce sum;
-    };
+fn squared_sum_above(values: [i64], minimum: i64) -> i64 {
+    let minimum_square: i64 = minimum * minimum;
+    let mut sum: i64 = 0;
+    for value in values {
+        let sq: i64 = value * value;
+        if sq > minimum_square {
+            sum = sum + sq;
+        }
+    }
+    return sum;
 }
 
 fn build_pipeline_report(values: [i64]) -> PipelineReport {
-    let mut shard_sum: i64 = 0;
-    let mut shard_count: i64 = 0;
-    shard part in values size 2 {
-        shard_count = shard_count + 1;
+    let mut batch_sum: i64 = 0;
+    let mut batch_count: i64 = 0;
+    batch part in values size 2 {
+        batch_count = batch_count + 1;
         let mut part_sum: i64 = 0;
         for item in part {
             part_sum = part_sum + item;
         }
-        shard_sum = shard_sum + part_sum;
+        batch_sum = batch_sum + part_sum;
     }
 
-    let mean_value: f64 = shard_sum as f64 / values.len() as f64;
-    let energy: i64 = fused_total(values, 3);
-    let trace_checksum: i64 = traced_value(shard_sum);
+    let mean_value: f64 = batch_sum as f64 / values.len() as f64;
+    let energy: i64 = squared_sum_above(values, 3);
+    let trace_checksum: i64 = traced_value(batch_sum);
     return PipelineReport {
         item_count: values.len(),
-        fused_energy: energy,
-        shard_sum: shard_sum,
-        shard_count: shard_count,
+        squared_energy: energy,
+        batch_sum: batch_sum,
+        batch_count: batch_count,
         mean_value: mean_value,
         trace_checksum: trace_checksum,
-        pulse_checksum: pulse_count()
+        paced_checksum: paced_checksum()
     };
 }
 
-fn pulse_count() -> i64 {
+fn paced_checksum() -> i64 {
     let mut count: i64 = 0;
     let mut checksum: i64 = 1;
-    pulse every 1ms {
+    while count < 5 {
+        if count > 0 {
+            sleep_ms(1);
+        }
         count = count + 1;
         checksum = (checksum * 17 + count) % 997;
-        if count == 5 {
-            break;
-        }
     }
     return checksum;
+}
+
+memo_disk fn memo_double(n: i64) -> i64 {
+    return n * 2;
+}
+
+fn shape_vector_sum(x: tensor[3]) -> f64 {
+    return tensor_sum(x);
+}
+
+fn shape_matrix_sum(w: matrix[2, 2]) -> f64 {
+    return tensor_sum(w);
 }
 
 fn main() {
@@ -376,7 +417,7 @@ fn main() {
     println(true);
     println(false);
 
-    let report: AnalysisReport = await analyze_immediately(120);
+    let report: AnalysisReport = analyze_immediately(120);
     print_report(report);
 
     println("Report valid:");
@@ -394,8 +435,8 @@ fn main() {
     println("Cached Fibonacci(12):");
     println(fibonacci_cached(12));
 
-    println("Switch classification:");
-    println(classify_switch(2));
+    println("Code classification:");
+    println(classify_code(2));
     println("Match classification:");
     println(classify_match(-7));
     println("Enum match:");
@@ -405,25 +446,25 @@ fn main() {
     println(sample_weight(make_sample(8)));
 
     println("Custom keyword examples:");
-    let ready_value: i64 = await immediate_value();
-    seal sealed_total: i64 = add_constrained(ready_value, 2);
-    println(sealed_total);
-    let total_as_float: f64 = sealed_total as f64;
+    let ready_value: i64 = immediate_value();
+    let constrained_total: i64 = add_constrained(ready_value, 2);
+    println(constrained_total);
+    let total_as_float: f64 = constrained_total as f64;
     println(total_as_float);
-    println(traced_value(sealed_total));
+    println(traced_value(constrained_total));
     let pipeline_values: [i64] = [1, 2, 3, 4, 5, 6, 7];
-    let pipeline: PipelineReport = await build_pipeline_report(pipeline_values);
-    println("Fused energy above squared threshold:");
-    println(pipeline.fused_energy);
-    println("Parallel shard sum and count:");
-    println(pipeline.shard_sum);
-    println(pipeline.shard_count);
-    println("Shard mean:");
-    println(pipeline.mean_value);
+    let pipe_report: PipelineReport = build_pipeline_report(pipeline_values);
+    println("Squared sum above threshold:");
+    println(pipe_report.squared_energy);
+    println("Batch sum and count:");
+    println(pipe_report.batch_sum);
+    println(pipe_report.batch_count);
+    println("Batch mean:");
+    println(pipe_report.mean_value);
     println("Trace checksum:");
-    println(pipeline.trace_checksum);
-    println("Pulse checksum:");
-    println(pipeline.pulse_checksum);
+    println(pipe_report.trace_checksum);
+    println("Paced checksum:");
+    println(pipe_report.paced_checksum);
 
     println("Type alias helper calls:");
     println(public_square(9));
@@ -458,13 +499,13 @@ fn main() {
     println("Loop expression result:");
     println(loop_result);
 
-    let mut until_steps: i64 = 0;
-    until until_steps >= 3 {
-        until_steps = until_steps + 1;
+    let mut negated_steps: i64 = 0;
+    while !(negated_steps >= 3) {
+        negated_steps = negated_steps + 1;
     }
 
-    unless until_steps == 0 {
-        println("Unless condition passed");
+    if !(negated_steps == 0) {
+        println("Negated condition passed");
     }
 
     let mut repeat_total: i64 = 0;
@@ -474,15 +515,15 @@ fn main() {
     println("Repeat total:");
     println(repeat_total);
 
-    let mut retry_attempts: i64 = 0;
-    retry 5 {
-        retry_attempts = retry_attempts + 1;
-        if retry_attempts == 2 {
+    let mut repeat_attempts: i64 = 0;
+    repeat 5 {
+        repeat_attempts = repeat_attempts + 1;
+        if repeat_attempts == 2 {
             break;
         }
     }
-    println("Retry attempts:");
-    println(retry_attempts);
+    println("Repeat attempts:");
+    println(repeat_attempts);
 
     let batch_items: [i64] = [3, 5, 7, 11, 13];
     let mut batch_count: i64 = 0;
@@ -496,6 +537,118 @@ fn main() {
     weights = tensor_add(weights, [1.0, 2.0, 3.0]);
     println("Tensor sum:");
     println(tensor_sum(weights));
+
+    // --- Safety, Contracts, Concurrency, Transactions & AI/ML Full Keyword Showcase ---
+    println("=== ALL-KEYWORDS SAFETY, CONCURRENCY & AI/ML SHOWCASE ===");
+    println("Static bias + mod pure fn:");
+    println(BASE_BIAS + security_mod::safe_scale(10));
+
+    let opt_none: i64? = null;
+    println("Optional null coalescing:");
+    println(opt_none ?? 99);
+
+    let ok_res: Result<i64, str> = Ok(123);
+    let err_res: Result<i64, str> = Err("demo-err");
+    println("Result Ok/Err:");
+    println(ok_res.unwrap());
+    println(err_res.unwrap_err());
+
+    let mut with_cleaned: i64 = 0;
+    with handle = 15 defer { with_cleaned = with_cleaned + handle; } {
+        require handle > 0;
+        ensure handle == 15;
+        invariant handle > 0;
+    }
+    println("With deterministic cleanup:");
+    println(with_cleaned);
+
+    let mut sandbox_out: i64 = 0;
+    sandbox {
+        let safe_val: i64 = security_mod::safe_scale(6);
+        sandbox_out = safe_val;
+    }
+    println("Sandbox pure result:");
+    println(sandbox_out);
+
+    let task = spawn {
+        return 19 + 23;
+    };
+    println("Spawn + join:");
+    println(join(task));
+
+    let mut shared_counter: i64 = 0;
+    lock "complex-lock" {
+        shared_counter = shared_counter + 1;
+    }
+    once {
+        shared_counter = shared_counter + 10;
+    }
+    println("Lock + once:");
+    println(shared_counter);
+
+    let mut timed_ok: i64 = 0;
+    timeout 200 {
+        timed_ok = 1;
+    } else {
+        timed_ok = 0;
+    }
+    println("Timeout completed:");
+    println(timed_ok);
+
+    let mut tx_val: i64 = 10;
+    transaction {
+        tx_val = 999;
+        rollback;
+    } else {
+        println("Transaction rolled back cleanly");
+    }
+    println("Value after rollback:");
+    println(tx_val);
+
+    let piped: f64 = [1.0, -2.0, 3.0] |> tensor_relu() |> tensor_scale(2.0) |> tensor_sum();
+    let piped_block: f64 = pipeline [1.0, 2.0, 3.0] {
+        tensor_norm();
+        tensor_sum();
+    };
+    println("Pipeline |> and pipeline block:");
+    println(piped);
+    println(piped_block);
+
+    let slope: f64 = grad(w: 3.0) {
+        return w * w + 2.0 * w + 1.0;
+    };
+    println("Grad d/dw (w^2 + 2w + 1) at w=3:");
+    println(slope);
+
+    matrix M1 = [[1.0, 2.0], [3.0, 4.0]];
+    matrix M2 = [[5.0, 6.0], [7.0, 8.0]];
+    let mat_prod = matmul(M1, M2, 2, 2, 2);
+    println("Matrix matmul sum:");
+    println(tensor_sum(mat_prod));
+
+    let par_in: [i64] = [2, 4, 6, 8];
+    let par_out = par_map item in par_in {
+        return item * 3;
+    };
+    println("par_map sum of ends:");
+    println(par_out[0] + par_out[3]);
+
+    let cap_sh = capture sh(VELOX_TAG: "safe-env-bridge") {
+        printf '%s' "$VELOX_TAG"
+    };
+    println("Captured sh:");
+    println(cap_sh.unwrap());
+
+    let cap_py = capture python(VAL: 21) {
+        import os
+        print(int(os.environ["VAL"]) * 2)
+    };
+    println("Captured python:");
+    println(cap_py.unwrap());
+
+    js {
+        console.log("JS block executed via Node");
+    }
 
     parallel for lane in 0..4 {
         let lane_value: i64 = lane * lane;
@@ -516,11 +669,44 @@ fn main() {
 
     println("Imported Python math.sqrt(81):");
     println(python_square_root(81.0));
+    println("Imported Python cmath.sqrt(-1):");
+    println(py.cmath.sqrt(-1));
     print("Print builtin is also present. ");
     write("Write builtin is also present.\n");
 
-    // Current syntax uses python{}, sh{}, and rust{}; py{}, bash{}, and rs{} are not aliases.
-    // python{} and sh{} execute; rust{} is currently emitted as an inline C comment.
+    // Typed bidirectional foreign capture (lists, scalars, timeouts) & parallel for
+    let typed_nums: [i64] = [1, 2, 3, 4];
+    let typed_sum = capture python(arr: typed_nums) timeout 2000 ms -> i64 {
+        vx_return(sum(arr) * 2)
+    };
+    println("Typed capture python -> i64:");
+    println(typed_sum.unwrap());
+
+    let doubled_js = capture js(arr: typed_nums) -> [i64] {
+        vx_return(arr.map(v => v * 2));
+    };
+    let d_js = doubled_js.unwrap();
+    println("Typed capture js -> [i64]:");
+    println(d_js[0] + d_js[3]);
+
+    let mut par_py_sum: i64 = 0;
+    parallel for k in 1..4 {
+        let rk = capture python(v: k) -> i64 {
+            vx_return(v * v)
+        };
+        par_py_sum = par_py_sum + rk.unwrap();
+    }
+    println("Parallel for capture python sum:");
+    println(par_py_sum);
+
+    // Contextual identifiers remain valid variable names
+    let c: i64 = 1;
+    let r: i64 = 2;
+    let go: i64 = 3;
+    let ts: i64 = 4;
+    println(c + r + go + ts);
+
+    // Real polyglot execution (lua{}, r{}, julia{} are also supported when their runtimes are installed)
     python {
         import time
         started = time.perf_counter()
@@ -529,20 +715,72 @@ fn main() {
         print("Python time (seconds):", round(elapsed, 6), "checksum:", checksum)
     }
 
-    rust {
-        fn rust_keyword_demo(value: i32) -> i32 {
-            value + 1
-        }
+    ruby {
+        puts "Ruby block executed"
     }
 
-    java {
-        int nativeMarker = 1;
+    ts {
+        const msg: string = "TypeScript block executed";
+        console.log(msg);
     }
+
+    c {
+        printf("C block compiled and executed\n");
+    }
+
+    cpp {
+        std::cout << "C++ block compiled and executed" << std::endl;
+    }
+
+    go {
+        fmt.Println("Go block compiled and executed")
+    }
+
+    rust {
+        let value: i32 = 41 + 1;
+        println!("Rust block compiled and executed: {}", value);
+    }
+
+    // java {}, lua {}, r {}, and julia {} are supported when their runtimes/JDK are installed.
+    // java {
+    //     System.out.println("Java block compiled and executed");
+    // }
 
     sh {
         # Velox uses /bin/sh for sh{}; invoke Bash explicitly for Bash-specific code.
         bash -c 'printf "Bash block invoked from sh\\n"'
     }
+
+    // Original features showcase: fallback, budget, checkpoint, memo_disk, tensor/matrix shapes
+    let fb_val = fallback {
+        try => capture python timeout 100 ms -> str {
+            import time
+            time.sleep(1)
+            vx_return("slow")
+        },
+        try => capture python -> str {
+            vx_return("fallback_python_ok")
+        },
+        default => "default_val",
+    };
+    println("Fallback result:");
+    println(fb_val);
+
+    let mut budgeted: i64 = 0;
+    budget(time: 500, mem_mb: 64) {
+        budgeted = memo_double(21);
+    } else {
+        budgeted = -1;
+    }
+    println("Budget + memo_disk:");
+    println(budgeted);
+
+    let mut ckpt_sum: f64 = 0.0;
+    checkpoint "complex_state.json" every 1 {
+        ckpt_sum = shape_vector_sum([1.0, 2.0, 3.0]) + shape_matrix_sum([1.0, 2.0, 3.0, 4.0]);
+    }
+    println("Checkpoint + shape annotations:");
+    println(ckpt_sum);
 
     println("=== ANALYSIS COMPLETE ===");
 }

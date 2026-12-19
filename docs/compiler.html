@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Velox Studio — Online IDE</title>
+<title>Velox Studio — Compiler Workbench</title>
 <meta name="description" content="Velox Studio — browser-based editor shell and compiler workbench for the Velox programming language.">
 <meta name="theme-color" content="#111318">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,9 +14,9 @@
 <body>
 <div class="ai-disclaimer" role="note">AI assistance disclosure: Parts of this website may have been generated or edited with AI assistance.</div>
 <header class="top">
-  <div class="brand"><div class="logo">V</div> Velox<span class="brand-dot">.</span> Studio</div>
+  <a class="brand" href="index.html" aria-label="Velox home"><div class="logo">V</div> Velox<span class="brand-dot">.</span> Studio</a>
   <span class="tag">ONLINE IDE</span>
-  <div class="topright"><span id="saveStatus" class="status ready">● LOCAL SAVED</span>
+  <div class="topright"><a class="studio-doc-link" href="tutorial.html">Tutorial</a><span id="saveStatus" class="status ready">● LOCAL SAVED</span>
   <span id="backendStatus" class="status">● BACKEND OFFLINE</span>
   <button id="commandBtn" title="Command palette (⌘/Ctrl+K)">⌘K</button><button id="securityBtn">Security</button></div>
 </header>
@@ -320,7 +320,7 @@
         ]
       });
       monaco.languages.setMonarchTokensProvider("velox",{tokenizer:{root:[
-        [/\b(fn|struct|type|trait|impl|enum|loop|defer|guard|unless|until|repeat|bench|retry|batch|cache|tensor|python|rust|java|sh|let|mut|return|break|continue|if|else|while|for|in|true|false|parallel|pulse|shard|fuse|seal|trace|where|as|async|await|pub|export|using|import|match|switch|spawn|join|lock|timeout|once|transaction|rollback|test|static|mod)\b/,"keyword"],
+        [/\b(fn|struct|type|trait|impl|enum|loop|defer|guard|repeat|bench|batch|cache|tensor|matrix|grad|pipeline|par_map|pure|sandbox|require|ensure|invariant|with|capture|python|rust|java|sh|js|ts|ruby|lua|julia|cpp|go|let|mut|return|break|continue|if|else|while|for|in|true|false|parallel|trace|where|as|pub|export|import|match|spawn|join|lock|timeout|once|transaction|rollback|test|static|mod|py|std)\b/,"keyword"],
         [/\b(i64|f64|bool|str|void)\b/,"type"],
         [/\b(print|println|write|len|assert|panic)\b/,"predefined"],
         [/\/\/.*$/,"comment"],[/#.*$/,"comment"],[/"([^"\\]|\\.)*"/,"string"],
@@ -352,17 +352,20 @@
         {label:"timeout",insertText:"timeout ${1:100}ms {\n    ${2:println(\"work\");}\n} else {\n    ${3:println(\"timed out\");}\n}"},
         {label:"transaction",insertText:"transaction {\n    ${1:println(\"commit\");}\n} else {\n    ${2:println(\"rolled back\");}\n}"},
         {label:"rollback",insertText:"rollback;"},
-        {label:"pulse",insertText:"pulse every ${1:100}ms {\n    $0\n}"},
-        {label:"shard",insertText:"shard ${1:part} in ${2:values} size ${3:256} {\n    $0\n}"},
-        {label:"fuse",insertText:"fuse ${1:values} {\n    map ${2:value * value};\n    filter ${3:value > 10};\n    reduce sum;\n}"},
-        {label:"seal",insertText:"seal ${1:name}: ${2:i64} = ${3:value};"},
         {label:"trace fn",insertText:"trace fn ${1:name}(${2}) -> ${3:i64} {\n    $0\n}"},
-        {label:"async fn",insertText:"async fn ${1:ready}() -> ${2:i64} {\n    return ${3:42};\n}"},
+        {label:"pure fn",insertText:"pure fn ${1:name}(${2:x: i64}) -> ${3:i64} {\n    return ${4:x};\n}"},
+        {label:"sandbox",insertText:"sandbox {\n    $0\n}"},
+        {label:"with",insertText:"with ${1:h} = ${2:init} defer { ${3:cleanup} } {\n    $0\n}"},
+        {label:"tensor",insertText:"tensor ${1:t} = [${2:1.0, 2.0}];"},
+        {label:"matrix",insertText:"matrix ${1:m} = [[${2:1.0, 2.0}], [${3:3.0, 4.0}]];"},
+        {label:"grad",insertText:"grad(${1:w}: ${2:1.0}) {\n    return ${3:w * w};\n}"},
+        {label:"par_map",insertText:"par_map ${1:x} in ${2:xs} {\n    return ${3:x};\n}"},
+        {label:"capture python",insertText:"capture python(${1:x: val}) -> ${2:i64} {\n    vx_return(${3:x})\n}"},
         {label:"where",insertText:"where ${1:T}: ${2:Numeric}"},
         {label:"as",insertText:" as ${1:f64}"},
-        {label:"await",insertText:"await ${1:ready()}"},
-        {label:"using",insertText:'using "${1:path.vx}";'},
-        {label:"import",insertText:"import ${1:module};"},
+        {label:"import std",insertText:"import std.${1:ml};"},
+        {label:"import py",insertText:"import py.${1:math};"},
+        {label:"import file",insertText:'import "${1:path.vx}";'},
         {label:"print",insertText:"print(${1:value});",kind:monaco.languages.CompletionItemKind.Function},
         {label:"println",insertText:"println(${1:value});",kind:monaco.languages.CompletionItemKind.Function},
         {label:"write",insertText:"write(${1:value});",kind:monaco.languages.CompletionItemKind.Function},
@@ -376,7 +379,7 @@
         {label:"void",insertText:"void",kind:monaco.languages.CompletionItemKind.TypeParameter},
         {label:"Task",insertText:"Task<${1:i64}>",kind:monaco.languages.CompletionItemKind.TypeParameter}
       ];
-      const keywords="fn struct type trait impl enum loop defer guard unless until repeat bench retry batch cache tensor let mut return break continue if else while for in true false parallel pulse shard fuse seal trace where as async await pub export using import match switch spawn join lock timeout once transaction rollback test static mod".split(" ");
+      const keywords="fn struct type trait impl enum loop defer guard repeat bench batch cache tensor matrix grad pipeline par_map pure sandbox require ensure invariant with capture python rust java sh js ts ruby lua julia cpp go let mut return break continue if else while for in true false parallel trace where as pub export import match spawn join lock timeout once transaction rollback test static mod py std".split(" ");
       monaco.languages.registerCompletionItemProvider("velox",{
         provideCompletionItems:(model,position)=>{
           const word=model.getWordUntilPosition(position);

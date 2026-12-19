@@ -1,5 +1,45 @@
 # Changelog
 
+## [2.0.0] - 2026-12-19
+
+### Breaking Changes
+- **Unified `import` & Zero-Import Core (`E0504`)**: Consolidated `using` into `import` (`import "path.vx";`, `import std.<mod>;`, `import py.<mod>;`) and gated advanced capabilities behind `std.*` imports.
+- **Removed Redundant Keywords**: Removed `using`, `seal`, `retry`, `unless`, `until`, `switch`, `async`, `await`, `shard`, `pulse`, and `fuse`.
+
+### Polyglot & Python Integration
+- **Unrestricted `import py.<module>;`**: Supports arbitrary/pip Python modules (e.g. `numpy`, `cmath`) with `velox_py_call_str` for complex/string returns.
+- **13-Language Typed Foreign Blocks**: `capture <lang>(...) [timeout <ms>] [-> T] { ... }` with `vx_return(...)` over fd 3 JSON pipe across `python`, `sh`, `js`, `ts`, `ruby`, `lua`, `r`, `julia`, `rust`, `java`, `c`, `cpp`, and `go` — thread-safe in `parallel for`/`par_map`, env-isolated by default, process-group timeout `SIGKILL`, and content-hash cached compilation.
+
+### Security, Debugging & Anti-Reverse Protection
+- **`--protect` / `--obfuscate` (+ `--keep-c`)**: Thread-safe 3-state `_Atomic` XOR string decryption (`velox_dec_str`), FNV-1a symbol hashing, `#line` suppression, `-O3 -fvisibility=hidden -fno-ident`, `strip -x` (macOS) / `strip --strip-unneeded` (Linux), and automatic `.c` deletion.
+- **Source-Level Debug & Static Safety (`E0311`, `E0312`, `E0505`)**: Added `-g`/`--debug` with `#line` directives and `PANIC: ... (at file:line)`, static lifetime/safety diagnostics, 4th-order Richardson `grad`, `velox.lock` (`write_lockfile`/`read_lockfile`), and LSP cross-file `textDocument/definition`.
+
+### Original Features
+- **`fallback` Expression**: `fallback { try => a(), default => b() }` short-circuits on the first `Ok`.
+- **`budget` Statement**: `budget(time: ..., mem_mb: ...) { ... } else { ... }`.
+- **`checkpoint` Statement**: `checkpoint "<path>" [every <expr>] { ... }`.
+- **`memo_disk fn`**: Disk-backed memoization modifier for functions.
+- **Shape Annotations**: `tensor[N]` and `matrix[R, C]` type annotations.
+
+### Safety & Security Hardening
+- **Compile-time Capability Sandbox & Pure Functions**: Added `pure fn` and `sandbox { ... }` (statically forbids foreign exec, file writes, `static mut` mutation, and calling impure functions), plus CLI policy flags `--safe-mode`, `--deny-exec`, `--deny-fs-write`, and `--sanitize` (ASan + UBSan).
+- **Design-by-Contract Keywords**: Added `require`, `ensure` (with `result` binding on function signatures), and `invariant` statements.
+- **Exhaustive `match` Checking (`E0406`)**: Compile-time verification for `enum`, `bool`, and `Result<T, E>` with missing-variant diagnostics and embedded `veloxc --explain E0406`.
+- **Deterministic Scoped Cleanup (`with`)**: `with res = init defer { ... } { ... }` guarantees cleanup on scope exit and early returns.
+- **Injection-Proof Foreign Env Bridge**: `sh(KEY: expr) { ... }`, `python(KEY: expr) { ... }`, and `js(KEY: expr) { ... }` pass Velox values via child-process `setenv` rather than string interpolation.
+
+### AI / ML Keywords & Builtins
+- **Pipeline Operator `|>` & `pipeline { ... }`**: Zero-overhead left-to-right data transformation pipelines.
+- **Autodiff (`grad`)**: `grad(w: x) { ... }` computes numerical derivatives with automatic outer variable capture.
+- **2D Matrix (`matrix`) & ML/RAG Builtins**: `matrix [mut] A = [[...], [...]];` plus `tensor_softmax`, `tensor_norm`, `tensor_cosine_sim`, `tensor_clip`, `tensor_randn`, `matmul` (OpenMP accelerated), `mse_loss`, and `cross_entropy`.
+- **Race-Free Parallel Mapping (`par_map`)**: `par_map x in list { ... }` maps lists in parallel into preallocated slots.
+- **Foreign Output Capture & `js {}`**: `capture sh/python/js(...) { ... }` returns `Result<str, str>` with captured stdout.
+
+### AI Coding Agent Tooling & Deep Audit Fixes
+- **`veloxc symbols <file.vx> --json`**: Exports structured JSON symbol, contract, and dependency maps for LLM context.
+- **AI Fix Hints**: `--error-format=json` now includes a `"hint"` field for common mistakes (e.g., string `==` vs `str_eq`, mutability, `E0406`).
+- **Compiler & Toolchain Bugfixes**: Fixed `veloxc fmt` foreign-block indentation preservation, multi-file error attribution/line alignment, lexer unterminated-span reporting, cross-platform `--py` (`.dylib`/`.so`/`.dll`) + static constructor init, control-flow escape checks (`defer`/`timeout`/`spawn`), `timeout` cancellation in all loop forms, and `docgen`/`pkg` edge cases.
+
 ## [1.0.1] - 2026-12-12
 
 ### AI / Machine Learning Keywords & Tooling

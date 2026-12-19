@@ -141,23 +141,34 @@ Velox 保留以下关键字，不能用作普通变量、函数或类型名（`s
 
 ## 10. 命令行工具链（`veloxc` 与 `velox-lsp`）
 
-- `veloxc <file.vx> [-o <out>]`：编译为原生可执行文件。
-- `veloxc <file.vx> --py [-o <outdir>]`：生成 Python FFI 绑定。
+- `veloxc <file.vx> [-o <out>] [--safe-mode] [--deny-exec] [--deny-fs-write] [--sanitize]`：编译为原生可执行文件，支持沙箱安全策略与 ASan/UBSan 内存消毒。
+- `veloxc <file.vx> --py [-o <outdir>]`：生成跨平台 Python FFI 绑定（`.dylib`/`.so`/`.dll` + `.py`）。
+- `veloxc symbols <file.vx> --json`：导出全项目符号、契约与依赖图 JSON（面向 AI Agent 上下文）。
 - `veloxc pkg <init|add|list>`：管理 `velox.toml` 包清单与依赖。
-- `veloxc fmt <file.vx> [--check]`：格式化 Velox 源码或检查格式。
-- `veloxc doc <file.vx> [-o <out.md>]`：自动生成 Markdown API 文档。
-- `veloxc --explain <CODE>`：查看编译器错误码（如 `E0308`）的详细说明。
+- `veloxc fmt <file.vx> [--check]`：格式化 Velox 源码（自动保护 `python {}`/`sh {}`/`js {}` 缩进）。
+- `veloxc doc <file.vx> [-o <out.md>]`：自动生成 Markdown API 文档（含泛型、`pure`/`cache`、契约、`static`、`impl`）。
+- `veloxc --explain <CODE>`：查看编译器错误码（如 `E0308`、`E0406`）的详细说明。
 - `velox-lsp`：语言服务器，为编辑器提供补全、悬停提示与实时诊断。
-- `veloxc <file.vx> --check [--error-format=json]`：极速语法/类型/并发安全检查与结构化 JSON 诊断（面向 AI Agent）。
+- `veloxc <file.vx> --check [--error-format=json] [--safe-mode]`：极速语法/类型/安全策略检查与带 `"hint"` 修复建议的结构化 JSON 诊断。
 
 ---
 
-## AI / 机器学习与扩展关键词
+## 11. 安全体系、契约编程与并发关键词
 
-- **`tensor` 与机器学习算子**：`tensor [mut] w = [0.1, 0.2, -0.5];` 声明 `[f64]` 张量（支持 `mut` 权重更新）。内置算子包括 `tensor_sum`、`tensor_mean`、`tensor_dot`、`tensor_scale`、`tensor_add`、`tensor_sub`、`tensor_mul`、`tensor_relu`、`tensor_sigmoid`、`tensor_argmax`、`tensor_zeros(n)`（双目算子带维度一致性校验）。
-- **`batch` 自动分批循环**：`batch chunk in dataset size 32 { ... }` 自动按批大小 `N > 0` 切分任意类型列表并迭代。
-- **`cache fn` 函数记忆化**：`cache fn embed(text: str) -> [f64] { ... }` 支持 1–2 个 `i64`/`f64`/`bool`/`str` 参数及任意非 `void` 返回类型的自动缓存。
-- **`bench` 墙钟基准计时**：`bench "forward" { ... }` 基于 `CLOCK_MONOTONIC` 测量单调墙钟耗时（准确反映 `parallel for` 多核加速）。
-- **`retry` 重试控制流**：`retry 3 { ... }` 最多重试 `N` 次，支持 `break` / `continue` 与循环标签（`'outer: retry`）。
+- **`pure fn` 与 `sandbox { ... }`**：静态禁止外部命令执行、文件写入、`static mut` 修改以及调用非纯函数；可配合 `--safe-mode`、`--deny-exec`、`--deny-fs-write` 与 `--sanitize` 使用。
+- **`require` / `ensure` / `invariant`**：前置条件、后置条件（函数签名处可引用返回值 `result`）与运行期不变量契约。
+- **`with`**：`with h = init defer { ... } { ... }` 在离开作用域或提前返回时确定性执行清理逻辑。
+- **穷尽性 `match` 检查（`E0406`）**：对 `enum`、`bool`、`Result<T, E>` 静态检查遗漏分支并明确提示缺失变体。
+- **并发与事务**：`spawn` / `join`、`lock`、`once`、`timeout ms { ... } else { ... }`、`transaction { ... rollback; } else { ... }`、`async` / `await`、`trace`、`pulse`、`shard`、`fuse`、`seal`、`static`、`mod`、`test`。
+
+---
+
+## 12. AI / 机器学习与跨语言扩展关键词
+
+- **管道运算符 `|>` 与 `pipeline`**：`x |> tensor_relu() |> tensor_softmax()` 或 `pipeline x { stage1(); stage2(); }`，零开销编译期展开。
+- **自动求导 `grad`**：`grad(w: 3.0) { return w * w + 2.0 * w; }` 自动捕获外层变量并计算导数。
+- **`tensor`、`matrix` 与 ML/RAG 算子**：`tensor [mut] w = [0.1, 0.2];` 与 `matrix A = [[1.0, 2.0], [3.0, 4.0]];`。内置算子：`tensor_sum`、`tensor_mean`、`tensor_dot`、`tensor_scale`、`tensor_add`、`tensor_sub`、`tensor_mul`、`tensor_relu`、`tensor_sigmoid`、`tensor_argmax`、`tensor_zeros`、`tensor_softmax`、`tensor_norm`、`tensor_cosine_sim`、`tensor_clip`、`tensor_randn`、`matmul`（OpenMP 加速）、`mse_loss`、`cross_entropy`。
+- **`par_map` 无竞态并行映射**：`let ys = par_map x in xs { return x * 2; };` 多线程并行映射生成新列表。
+- **`batch` / `cache fn` / `bench` / `retry`**：自动分批循环、1–2 参数记忆化缓存、`CLOCK_MONOTONIC` 墙钟计时与重试控制流。
 - **`unless` / `until` / `repeat`**：反向条件分支、反向条件循环与定次循环。
-- **内联外部语言块（`python {}`、`sh {}`、`rust {}`、`java {}`）**：`python { ... }` 与 `sh { ... }` 原样保留缩进、`$VAR`、管道与多行脚本，通过子进程安全执行并在退出码非零时触发 Panic。
+- **跨语言块与输出捕获（`python`、`sh`、`js`、`rust`、`java`、`capture`）**：通过 `sh(MSG: input) { printf '%s' "$MSG" }` 走子进程环境变量表传值，彻底杜绝 Shell 注入；通过 `capture sh/python/js(...) { ... }` 直接捕获标准输出为 `Result<str, str>`。

@@ -145,23 +145,34 @@ Built-in list methods:
 
 ## 10. Toolchain (`veloxc` & `velox-lsp`)
 
-- `veloxc <file.vx> [-o <out>]`: Compile to native binary.
-- `veloxc <file.vx> --py [-o <outdir>]`: Generate Python FFI bindings.
+- `veloxc <file.vx> [-o <out>] [--safe-mode] [--deny-exec] [--deny-fs-write] [--sanitize]`: Compile to native binary with optional safety policies or ASan/UBSan.
+- `veloxc <file.vx> --py [-o <outdir>]`: Generate Python FFI bindings (`.dylib`/`.so`/`.dll` + `.py`).
+- `veloxc symbols <file.vx> --json`: Export project-wide JSON symbol, contract, and dependency map for AI agents.
 - `veloxc pkg <init|add|list>`: Manage `velox.toml` package manifests.
-- `veloxc fmt <file.vx> [--check]`: Format Velox source files.
-- `veloxc doc <file.vx> [-o <out.md>]`: Generate Markdown API documentation.
-- `veloxc --explain <CODE>`: Explain compiler error codes (e.g., `E0308`).
-- `veloxc <file.vx> --check [--error-format=json]`: Fast type/safety check and structured JSON diagnostics for AI agents.
+- `veloxc fmt <file.vx> [--check]`: Format Velox source files (preserves `python {}` / `sh {}` / `js {}` indentation).
+- `veloxc doc <file.vx> [-o <out.md>]`: Generate Markdown API documentation (including generics, `pure`/`cache`, contracts, `static`, and `impl`).
+- `veloxc --explain <CODE>`: Explain compiler error codes (e.g., `E0308`, `E0406`).
+- `veloxc <file.vx> --check [--error-format=json] [--safe-mode]`: Fast type/safety check and structured JSON diagnostics with AI `"hint"` suggestions.
 - `velox-lsp`: Language Server Protocol binary for IDE autocomplete, hover, and diagnostics.
 
 ---
 
-## AI / ML & Custom Keywords
+## 11. Safety, Contracts & Concurrency Keywords
 
-- **`tensor` & ML Operations**: `tensor [mut] w = [0.1, 0.2, -0.5];` declares a `[f64]` tensor. Built-in operations include `tensor_sum`, `tensor_mean`, `tensor_dot`, `tensor_scale`, `tensor_add`, `tensor_sub`, `tensor_mul`, `tensor_relu`, `tensor_sigmoid`, `tensor_argmax`, and `tensor_zeros(n)` (with runtime dimension checks on binary ops).
-- **`batch`**: `batch chunk in dataset size 32 { ... }` slices any list into mini-batches of size `N > 0`.
-- **`cache fn`**: `cache fn embed(text: str) -> [f64] { ... }` memoizes functions taking 1 or 2 `i64`/`f64`/`bool`/`str` parameters and returning any non-void type.
-- **`bench`**: `bench "forward" { ... }` measures monotonic wall-clock time (`CLOCK_MONOTONIC`) in milliseconds.
-- **`retry`**: `retry 3 { ... }` executes a block up to `N` attempts (`break;` exits early on success).
-- **`unless` / `until` / `repeat`**: Inverted `if` (`unless cond`), inverted `while` (`until cond`), and counted loop (`repeat N`).
-- **Foreign Blocks (`python {}`, `sh {}`, `rust {}`, `java {}`)**: `python { ... }` and `sh { ... }` execute raw multi-line Python 3 or `/bin/sh` blocks in isolated child processes and panic on non-zero exit codes.
+- **`pure fn` & `sandbox { ... }`**: Statically forbid side effects (`sh`/`python`/`js`, file writes, `static mut` mutation, and impure calls). Combine with `--safe-mode`, `--deny-exec`, `--deny-fs-write`, and `--sanitize`.
+- **`require` / `ensure` / `invariant`**: Design-by-contract preconditions, postconditions (referencing `result` on function headers), and runtime invariants.
+- **`with`**: `with handle = init defer { ... } { ... }` runs deterministic cleanup when leaving scope.
+- **Exhaustive `match` (`E0406`)**: Compiler enforces complete coverage for `enum`, `bool`, and `Result<T, E>`.
+- **Concurrency & Transactions**: `spawn` / `join`, `lock`, `once`, `timeout ms { ... } else { ... }`, `transaction { ... rollback; } else { ... }`, `async` / `await`, `trace`, `pulse`, `shard`, `fuse`, `seal`, `static`, `mod`, `test`.
+
+---
+
+## 12. AI / ML & Foreign Language Keywords
+
+- **Pipeline (`|>` & `pipeline`)**: `x |> tensor_relu() |> tensor_softmax()` or `pipeline x { stage1(); stage2(); }`.
+- **Autodiff (`grad`)**: `grad(w: 3.0) { return w * w + 2.0 * w; }` computes derivatives with outer variable capture.
+- **`tensor`, `matrix` & ML/RAG Builtins**: `tensor [mut] w = [0.1, 0.2];` and `matrix A = [[1.0, 2.0], [3.0, 4.0]];`. Builtins: `tensor_sum`, `tensor_mean`, `tensor_dot`, `tensor_scale`, `tensor_add`, `tensor_sub`, `tensor_mul`, `tensor_relu`, `tensor_sigmoid`, `tensor_argmax`, `tensor_zeros`, `tensor_softmax`, `tensor_norm`, `tensor_cosine_sim`, `tensor_clip`, `tensor_randn`, `matmul`, `mse_loss`, `cross_entropy`.
+- **`par_map`**: `let ys = par_map x in xs { return x * 2; };` performs race-free parallel list mapping.
+- **`batch` / `cache fn` / `bench` / `retry`**: Mini-batch slicing (`batch chunk in list size 32`), 1–2 param memoization (`cache fn`), `CLOCK_MONOTONIC` wall-clock benchmarking (`bench`), and retry loops (`retry N`).
+- **`unless` / `until` / `repeat`**: Inverted `if`, inverted `while`, and counted loops.
+- **Foreign Blocks & `capture` (`python`, `sh`, `js`, `rust`, `java`)**: Pass values safely via environment variables (`sh(MSG: input) { printf '%s' "$MSG" }`) to prevent command injection, and capture stdout as `Result<str, str>` using `capture sh/python/js(...) { ... }`.

@@ -585,6 +585,14 @@ fn completion(source: &str, offset: usize) -> Value {
         "tensor_sigmoid",
         "tensor_argmax",
         "tensor_zeros",
+        "tensor_softmax",
+        "tensor_norm",
+        "tensor_cosine_sim",
+        "tensor_clip",
+        "tensor_randn",
+        "matmul",
+        "mse_loss",
+        "cross_entropy",
     ] {
         if !items.iter().any(|v| v["label"] == builtin) {
             items.push(json!({
@@ -623,6 +631,23 @@ fn completion(source: &str, offset: usize) -> Value {
         "import",
         "using",
         "bench",
+        "retry",
+        "batch",
+        "cache",
+        "tensor",
+        "matrix",
+        "sh",
+        "js",
+        "pure",
+        "sandbox",
+        "require",
+        "ensure",
+        "invariant",
+        "with",
+        "pipeline",
+        "grad",
+        "par_map",
+        "capture",
         "retry",
         "batch",
         "cache",
@@ -696,11 +721,8 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Loop
             | Tok::Defer
             | Tok::Guard
-            | Tok::Unless
-            | Tok::Until
             | Tok::Repeat
             | Tok::Bench
-            | Tok::Retry
             | Tok::Batch
             | Tok::Cache
             | Tok::Tensor
@@ -708,6 +730,18 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Rust
             | Tok::Java
             | Tok::Sh
+            | Tok::Js
+            | Tok::Pure
+            | Tok::Sandbox
+            | Tok::Require
+            | Tok::Ensure
+            | Tok::Invariant
+            | Tok::With
+            | Tok::Pipeline
+            | Tok::Grad
+            | Tok::Matrix
+            | Tok::ParMap
+            | Tok::Capture
             | Tok::Let
             | Tok::Mut
             | Tok::Return
@@ -717,15 +751,9 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::For
             | Tok::In
             | Tok::Parallel
-            | Tok::Pulse
-            | Tok::Shard
-            | Tok::Fuse
-            | Tok::Seal
             | Tok::Trace
             | Tok::Where
             | Tok::As
-            | Tok::Async
-            | Tok::Await
             | Tok::Public
             | Tok::Export
             | Tok::Break
@@ -778,7 +806,8 @@ fn semantic_tokens(source: &str) -> Value {
             | Tok::Shl
             | Tok::Shr
             | Tok::Amp
-            | Tok::Pipe => Some(8),
+            | Tok::Pipe
+            | Tok::PipeGt => Some(8),
 
             Tok::Ident(name) => {
                 if name == "import" {
@@ -1075,7 +1104,40 @@ fn handle<W: Write>(
                 let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
                 let result = documents
                     .get(uri)
-                    .map(|doc| definition(uri, &doc.text, document_position(&msg, &doc.text)))
+                    .map(|doc| {
+                        let pos = document_position(&msg, &doc.text);
+                        let local = definition(uri, &doc.text, pos);
+                        if !local.is_null() {
+                            return local;
+                        }
+                        if let Some(path_str) = uri.strip_prefix("file://") {
+                            let base_dir = std::path::Path::new(path_str).parent();
+                            if let Some(dir) = base_dir {
+                                for line in doc.text.lines() {
+                                    let trimmed = line.trim();
+                                    if let Some(rest) = trimmed.strip_prefix("import \"") {
+                                        if let Some(end) = rest.find('"') {
+                                            let dep = &rest[..end];
+                                            if dep.ends_with(".vx") {
+                                                let dep_path = dir.join(dep);
+                                                if let Ok(dep_src) =
+                                                    std::fs::read_to_string(&dep_path)
+                                                {
+                                                    let dep_uri =
+                                                        format!("file://{}", dep_path.display());
+                                                    let found = definition(&dep_uri, &dep_src, pos);
+                                                    if !found.is_null() {
+                                                        return found;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Value::Null
+                    })
                     .unwrap_or(Value::Null);
                 let result = if result.is_null() {
                     Value::Null
@@ -1268,7 +1330,7 @@ fn main() -> void {
 
     #[test]
     fn semantic_tokens_classify_custom_keywords() {
-        let result = semantic_tokens("pulse shard fuse seal trace where as async await");
+        let result = semantic_tokens("trace where as spawn join tensor matrix pure sandbox");
         let data = result["data"].as_array().unwrap();
         assert_eq!(data.len(), 9 * 5);
         assert!(
@@ -1278,8 +1340,8 @@ fn main() -> void {
     }
 
     #[test]
-    fn semantic_tokens_support_short_python_imports() {
-        let source = "import math; fn main() { let x: f64 = py.math.sqrt(9.0); }";
+    fn semantic_tokens_support_unified_imports() {
+        let source = "import py.math; fn main() { let x: f64 = py.math.sqrt(9.0); }";
         let result = semantic_tokens(source);
         let data = result["data"].as_array().unwrap();
 

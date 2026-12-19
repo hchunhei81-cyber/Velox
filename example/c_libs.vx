@@ -1,5 +1,5 @@
-using "math.h";
-using "fast_math.vx";
+import "math.h";
+import "fast_math.vx";
 
 fn main() -> void {
   let x = sin(3.14);          // f64

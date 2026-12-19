@@ -79,6 +79,7 @@ fn compile_expect_err(tag: &str, src: &str) -> String {
 #[test]
 fn spawn_join_and_lock_work_end_to_end() {
     let src = r#"
+import std.async;
 static mut SHARED: i64 = 0;
 static mut NAMED_SUM: i64 = 0;
 
@@ -152,6 +153,7 @@ fn main() {
 #[test]
 fn timeout_and_once_work_end_to_end() {
     let src = r#"
+import std.async;
 static mut INIT_COUNT: i64 = 0;
 
 fn ensure_init() {
@@ -221,6 +223,7 @@ fn main() {
 #[test]
 fn transaction_and_rollback_restore_locals_structs_and_statics() {
     let src = r#"
+import std.async;
 struct Account {
     balance: i64,
 }
@@ -385,6 +388,7 @@ fn builtin_test_runner_cli_passes_and_isolates_failures() {
     fs::write(
         &pass_vx,
         r#"
+import std.async;
 static ANSWER: i64 = 42;
 
 mod arith {

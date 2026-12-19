@@ -13,11 +13,8 @@ pub enum Tok {
     Loop,
     Defer,
     Guard,
-    Unless,
-    Until,
     Repeat,
     Bench,
-    Retry,
     Batch,
     Cache,
     Tensor,
@@ -25,6 +22,18 @@ pub enum Tok {
     Rust,
     Java,
     Sh,
+    Js,
+    Pure,
+    Sandbox,
+    Require,
+    Ensure,
+    Invariant,
+    With,
+    Pipeline,
+    Grad,
+    Matrix,
+    ParMap,
+    Capture,
     ForeignCode(String),
     Let,
     Mut,
@@ -39,15 +48,9 @@ pub enum Tok {
     True,
     False,
     Parallel,
-    Pulse,
-    Shard,
-    Fuse,
-    Seal,
     Trace,
     Where,
     As,
-    Async,
-    Await,
     Public,
     Export,
     Spawn,
@@ -103,6 +106,7 @@ pub enum Tok {
     Ge,
     Amp,
     Pipe,
+    PipeGt,
     AndAnd,
     OrOr,
     Bang,
@@ -130,6 +134,7 @@ pub struct LexError {
 pub struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
+    err_start: Option<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -137,6 +142,7 @@ impl<'a> Lexer<'a> {
         Self {
             src: src.as_bytes(),
             pos: 0,
+            err_start: None,
         }
     }
     fn peek(&self) -> u8 {
@@ -155,7 +161,9 @@ impl<'a> Lexer<'a> {
                 return Err("E0101: NUL byte is not allowed in source".into());
             }
             if ((lang == "python" || lang == "sh") && b == b'#')
-                || ((lang == "rust" || lang == "java") && b == b'/' && self.peek2() == b'/')
+                || ((lang == "rust" || lang == "java" || lang == "js")
+                    && b == b'/'
+                    && self.peek2() == b'/')
             {
                 while self.pos < self.src.len() && self.peek() != b'\n' {
                     if self.peek() == 0 {
@@ -163,7 +171,10 @@ impl<'a> Lexer<'a> {
                     }
                     self.bump();
                 }
-            } else if (lang == "rust" || lang == "java") && b == b'/' && self.peek2() == b'*' {
+            } else if (lang == "rust" || lang == "java" || lang == "js")
+                && b == b'/'
+                && self.peek2() == b'*'
+            {
                 self.bump();
                 self.bump();
                 while self.pos < self.src.len() {
@@ -194,7 +205,7 @@ impl<'a> Lexer<'a> {
                         break;
                     }
                 }
-            } else if (lang == "python" || lang == "sh") && b == b'\'' {
+            } else if (lang == "python" || lang == "sh" || lang == "js") && b == b'\'' {
                 self.bump();
                 while self.pos < self.src.len() {
                     let ch = self.peek();
@@ -202,7 +213,10 @@ impl<'a> Lexer<'a> {
                         return Err("E0101: NUL byte is not allowed in source".into());
                     }
                     self.bump();
-                    if lang == "python" && ch == b'\\' && self.pos < self.src.len() {
+                    if (lang == "python" || lang == "js")
+                        && ch == b'\\'
+                        && self.pos < self.src.len()
+                    {
                         if self.peek() == 0 {
                             return Err("E0101: NUL byte is not allowed in source".into());
                         }
@@ -222,6 +236,7 @@ impl<'a> Lexer<'a> {
             }
         }
         if depth > 0 {
+            self.err_start = Some(body_start.saturating_sub(1));
             return Err(format!("E0101: unterminated `{} {{ ... }}` block", lang));
         }
         let raw = std::str::from_utf8(&self.src[body_start..self.pos - 1])
@@ -278,13 +293,11 @@ impl<'a> Lexer<'a> {
 
     pub fn tokenize_spanned(&mut self) -> Result<Vec<SpannedToken>, LexError> {
         self.tokenize_inner().map_err(|message| {
-            let start = self.pos.saturating_sub(1);
+            let start = self.err_start.unwrap_or_else(|| self.pos.saturating_sub(1));
+            let end = self.pos.max(start);
             LexError {
                 message,
-                span: Span {
-                    start,
-                    end: self.pos,
-                },
+                span: Span { start, end },
             }
         })
     }
@@ -302,6 +315,7 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             if self.peek() == b'/' && self.peek2() == b'*' {
+                let comment_start = self.pos;
                 self.bump();
                 self.bump();
                 let mut closed = false;
@@ -315,6 +329,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                 }
                 if !closed {
+                    self.err_start = Some(comment_start);
                     return Err("E0101: unterminated block comment".into());
                 }
                 continue;
@@ -353,11 +368,8 @@ impl<'a> Lexer<'a> {
                     "loop" => Tok::Loop,
                     "defer" => Tok::Defer,
                     "guard" => Tok::Guard,
-                    "unless" => Tok::Unless,
-                    "until" => Tok::Until,
                     "repeat" => Tok::Repeat,
                     "bench" => Tok::Bench,
-                    "retry" => Tok::Retry,
                     "batch" => Tok::Batch,
                     "cache" => Tok::Cache,
                     "tensor" => Tok::Tensor,
@@ -365,6 +377,18 @@ impl<'a> Lexer<'a> {
                     "rust" => Tok::Rust,
                     "java" => Tok::Java,
                     "sh" => Tok::Sh,
+                    "js" => Tok::Js,
+                    "pure" => Tok::Pure,
+                    "sandbox" => Tok::Sandbox,
+                    "require" => Tok::Require,
+                    "ensure" => Tok::Ensure,
+                    "invariant" => Tok::Invariant,
+                    "with" => Tok::With,
+                    "pipeline" => Tok::Pipeline,
+                    "grad" => Tok::Grad,
+                    "matrix" => Tok::Matrix,
+                    "par_map" => Tok::ParMap,
+                    "capture" => Tok::Capture,
                     "let" => Tok::Let,
                     "mut" => Tok::Mut,
                     "return" => Tok::Return,
@@ -378,15 +402,9 @@ impl<'a> Lexer<'a> {
                     "true" => Tok::True,
                     "false" => Tok::False,
                     "parallel" => Tok::Parallel,
-                    "pulse" => Tok::Pulse,
-                    "shard" => Tok::Shard,
-                    "fuse" => Tok::Fuse,
-                    "seal" => Tok::Seal,
                     "trace" => Tok::Trace,
                     "where" => Tok::Where,
                     "as" => Tok::As,
-                    "async" => Tok::Async,
-                    "await" => Tok::Await,
                     "pub" => Tok::Public,
                     "export" => Tok::Export,
                     "spawn" => Tok::Spawn,
@@ -406,8 +424,21 @@ impl<'a> Lexer<'a> {
                     Tok::Rust => Some("rust"),
                     Tok::Java => Some("java"),
                     Tok::Sh => Some("sh"),
+                    Tok::Js => Some("js"),
+                    Tok::Ident(id) => match id.as_str() {
+                        "c" => Some("c"),
+                        "cpp" => Some("cpp"),
+                        "go" => Some("go"),
+                        "ts" => Some("ts"),
+                        "ruby" => Some("ruby"),
+                        "lua" => Some("lua"),
+                        "r" => Some("r"),
+                        "julia" => Some("julia"),
+                        _ => None,
+                    },
                     _ => None,
                 };
+                let is_contextual_ident = matches!(kind, Tok::Ident(_));
                 out.push(SpannedToken {
                     kind,
                     span: Span {
@@ -415,12 +446,117 @@ impl<'a> Lexer<'a> {
                         end: self.pos,
                     },
                 });
+                let prev_allows_contextual = out.len() < 2
+                    || matches!(
+                        out[out.len() - 2].kind,
+                        Tok::Semi | Tok::LBrace | Tok::RBrace | Tok::Capture
+                    );
                 if let Some(flang) = foreign_lang {
+                    if is_contextual_ident && !prev_allows_contextual {
+                        continue;
+                    }
                     let save = self.pos;
                     while matches!(self.peek(), b' ' | b'\t' | b'\r' | b'\n') {
                         self.bump();
                     }
-                    if self.peek() == b'{' {
+                    let mut scan = self.pos;
+                    // Optional `(args...)`
+                    if scan < self.src.len() && self.src[scan] == b'(' {
+                        let mut pdepth = 0usize;
+                        let mut in_str = false;
+                        while scan < self.src.len() {
+                            let b = self.src[scan];
+                            if in_str {
+                                if b == b'\\' {
+                                    scan += 2;
+                                    continue;
+                                }
+                                if b == b'"' {
+                                    in_str = false;
+                                }
+                            } else if b == b'"' {
+                                in_str = true;
+                            } else if b == b'(' {
+                                pdepth += 1;
+                            } else if b == b')' {
+                                pdepth -= 1;
+                                if pdepth == 0 {
+                                    scan += 1;
+                                    break;
+                                }
+                            }
+                            scan += 1;
+                        }
+                        if pdepth != 0 {
+                            scan = self.pos;
+                        }
+                    }
+                    // Scan optional `timeout <expr> [ms]` and optional `-> <Ty>` before `{`
+                    let mut hdr_end = scan;
+                    let mut found_brace = false;
+                    let mut has_timeout_or_arrow = false;
+                    loop {
+                        while hdr_end < self.src.len()
+                            && matches!(self.src[hdr_end], b' ' | b'\t' | b'\r' | b'\n')
+                        {
+                            hdr_end += 1;
+                        }
+                        if hdr_end >= self.src.len() {
+                            break;
+                        }
+                        if self.src[hdr_end] == b'{' {
+                            found_brace = true;
+                            break;
+                        }
+                        if !has_timeout_or_arrow && self.src[hdr_end..].starts_with(b"timeout") {
+                            let after_kw = hdr_end + 7;
+                            if after_kw < self.src.len()
+                                && matches!(self.src[after_kw], b' ' | b'\t' | b'\r' | b'\n')
+                            {
+                                has_timeout_or_arrow = true;
+                                hdr_end = after_kw;
+                                // Advance until `->` or `{`
+                                while hdr_end < self.src.len()
+                                    && self.src[hdr_end] != b'{'
+                                    && !self.src[hdr_end..].starts_with(b"->")
+                                    && self.src[hdr_end] != b';'
+                                    && self.src[hdr_end] != b'\n'
+                                {
+                                    hdr_end += 1;
+                                }
+                                continue;
+                            }
+                        }
+                        if self.src[hdr_end..].starts_with(b"->") {
+                            has_timeout_or_arrow = true;
+                            hdr_end += 2;
+                            while hdr_end < self.src.len()
+                                && self.src[hdr_end] != b'{'
+                                && self.src[hdr_end] != b';'
+                                && self.src[hdr_end] != b'\n'
+                            {
+                                hdr_end += 1;
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                    if found_brace {
+                        let header_slice = std::str::from_utf8(&self.src[self.pos..hdr_end])
+                            .map_err(|_| "E0101: invalid UTF-8 in foreign block header")?;
+                        if !header_slice.trim().is_empty() {
+                            let mut sub_lexer = Lexer::new(header_slice);
+                            let sub_toks = sub_lexer.tokenize_inner()?;
+                            for mut st in sub_toks {
+                                if st.kind == Tok::Eof {
+                                    continue;
+                                }
+                                st.span.start += self.pos;
+                                st.span.end += self.pos;
+                                out.push(st);
+                            }
+                        }
+                        self.pos = hdr_end;
                         let lbrace_pos = self.pos;
                         self.bump();
                         out.push(SpannedToken {
@@ -520,6 +656,7 @@ impl<'a> Lexer<'a> {
                 let mut s = String::new();
                 loop {
                     if self.pos >= self.src.len() {
+                        self.err_start = Some(token_start);
                         return Err("E0101: unterminated string".into());
                     }
                     let ch = self.bump();
@@ -533,6 +670,7 @@ impl<'a> Lexer<'a> {
                     }
                     if ch == b'\\' {
                         if self.pos >= self.src.len() {
+                            self.err_start = Some(token_start);
                             return Err("E0101: unterminated escape sequence".into());
                         }
                         let e = self.bump();
@@ -651,6 +789,9 @@ impl<'a> Lexer<'a> {
                     if self.peek() == b'|' {
                         self.bump();
                         Tok::OrOr
+                    } else if self.peek() == b'>' {
+                        self.bump();
+                        Tok::PipeGt
                     } else {
                         Tok::Pipe
                     }
@@ -799,17 +940,7 @@ mod syntax_keyword_tests {
         let tokens = Lexer::new("pulse shard fuse seal trace where as async await")
             .tokenize()
             .unwrap();
-        for keyword in [
-            Tok::Pulse,
-            Tok::Shard,
-            Tok::Fuse,
-            Tok::Seal,
-            Tok::Trace,
-            Tok::Where,
-            Tok::As,
-            Tok::Async,
-            Tok::Await,
-        ] {
+        for keyword in [Tok::Trace, Tok::Where, Tok::As] {
             assert!(tokens.contains(&keyword), "missing token: {keyword:?}");
         }
     }

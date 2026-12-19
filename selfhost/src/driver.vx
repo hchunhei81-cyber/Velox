@@ -105,11 +105,11 @@ fn drv_expand(path: str, stack: str, visited: i64) -> str {
             trim_start = trim_start + 1;
         }
 
-        let is_using: bool = line_end - trim_start >= 7 &&
-            str_eq(str_slice(raw, trim_start, trim_start + 7), "using \"");
+        let is_import: bool = line_end - trim_start >= 8 &&
+            str_eq(str_slice(raw, trim_start, trim_start + 8), "import \"");
 
-        if is_using {
-            let mut dep_end: i64 = trim_start + 7;
+        if is_import {
+            let mut dep_end: i64 = trim_start + 8;
             while dep_end < line_end &&
                 (str_byte_at(raw, dep_end) < 34 ||
                  str_byte_at(raw, dep_end) > 34) {
@@ -117,11 +117,11 @@ fn drv_expand(path: str, stack: str, visited: i64) -> str {
             }
 
             if dep_end >= line_end {
-                println("E0200: malformed using directive");
+                println("E0200: malformed import directive");
                 return "";
             }
 
-            let dep: str = str_slice(raw, trim_start + 7, dep_end);
+            let dep: str = str_slice(raw, trim_start + 8, dep_end);
             let dep_path: str = str_concat(dir, dep);
         let dep_marker: str =
                 str_concat(str_concat("|", dep_path), "|");
@@ -157,7 +157,7 @@ fn drv_expand(path: str, stack: str, visited: i64) -> str {
     return result;
 }
 
-fn drv_strip_using(source: str) -> str {
+fn drv_strip_imports(source: str) -> str {
     let mut result: str = "";
     let mut pos: i64 = 0;
     let length: i64 = str_len(source);
@@ -176,10 +176,10 @@ fn drv_strip_using(source: str) -> str {
             trim_start = trim_start + 1;
         }
 
-        let skip: bool = line_end - trim_start >= 7 &&
+        let skip: bool = line_end - trim_start >= 8 &&
             str_eq(
-                str_slice(source, trim_start, trim_start + 7),
-                "using \""
+                str_slice(source, trim_start, trim_start + 8),
+                "import \""
             );
 
         if skip == false {
@@ -199,7 +199,7 @@ fn drv_strip_using(source: str) -> str {
 }
 
 pub fn compile_source(source: str, output_path: str) -> bool {
-    let clean: str = drv_strip_using(source);
+    let clean: str = drv_strip_imports(source);
     let tokens: i64 = tokenize(clean);
     let nodes: i64 = parse_program(tokens);
 

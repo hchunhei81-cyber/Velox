@@ -90,16 +90,16 @@ impl AnalysisDiagnostic {
 /// Analyze one Velox source file without generating C or invoking Clang.
 ///
 /// This API runs the same lexer, parser and type checker used by `veloxc`.
-/// `using` directives are ignored in this initial single-file API; workspace
+/// Local file `import "..."` directives are ignored in this initial single-file API; workspace
 /// import resolution will be added with the language-server implementation.
 pub fn analyze_source(source: &str, origin: &str) -> Result<(), AnalysisDiagnostic> {
-    // Mask using-directive bytes without changing source length or line endings.
+    // Mask local import-directive bytes without changing source length or line endings.
     // This keeps every token span aligned with the original document.
     let mut masked = source.as_bytes().to_vec();
     let mut offset = 0usize;
     for line in source.split_inclusive('\n') {
         let content = line.trim_start();
-        if content.starts_with("using \"") {
+        if content.starts_with("import \"") {
             for byte in &mut masked[offset..offset + line.len()] {
                 if *byte != b'\n' && *byte != b'\r' {
                     *byte = b' ';
@@ -125,6 +125,28 @@ pub fn analyze_source(source: &str, origin: &str) -> Result<(), AnalysisDiagnost
 
     for structure in &mut program.structs {
         structure.origin = origin.to_string();
+    }
+    for alias in &mut program.type_aliases {
+        alias.origin = origin.to_string();
+    }
+    for tr in &mut program.traits {
+        tr.origin = origin.to_string();
+    }
+    for im in &mut program.impls {
+        im.origin = origin.to_string();
+        for m in &mut im.methods {
+            m.origin = origin.to_string();
+            m.is_extern = false;
+        }
+    }
+    for en in &mut program.enums {
+        en.origin = origin.to_string();
+    }
+    for st in &mut program.statics {
+        st.origin = origin.to_string();
+    }
+    for t in &mut program.tests {
+        t.origin = origin.to_string();
     }
 
     let mut checker = types::Checker::new();

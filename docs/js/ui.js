@@ -3,7 +3,7 @@
 
 const translations = {
   en: {
-    navHome:"Home", navFeatures:"Features", navStart:"Quick start", navTutorial:"Tutorial",
+    navHome:"Home", navFeatures:"Features", navStart:"Quick start", navTutorial:"Tutorial", navStudio:"Studio",
     headerCta:"Read the tutorial", eyebrow:"A language in active development",
     heroTitle:'Build with clarity.<br><span>Move at the speed of C.</span>',
     heroDescription:"Velox is a compiled programming language designed around a simple idea: approachable syntax, strong type safety, and native performance.",
@@ -27,7 +27,7 @@ const translations = {
     footerTagline:"Simple like Python. Safe like Rust. Fast like C."
   },
   zh: {
-    navHome:"首页", navFeatures:"特性", navStart:"快速开始", navTutorial:"教程",
+    navHome:"首页", navFeatures:"特性", navStart:"快速开始", navTutorial:"教程", navStudio:"工作台",
     headerCta:"阅读教程", eyebrow:"一门正在积极开发的语言",
     heroTitle:'清晰地构建。<br><span>拥有 C 一样的速度。</span>',
     heroDescription:"Velox 是一门编译型编程语言，目标明确：易读易学的语法、严格的静态类型检查，以及原生执行性能。",

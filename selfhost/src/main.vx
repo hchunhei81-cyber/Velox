@@ -1,9 +1,9 @@
-using "lexer.vx";
-using "ast.vx";
-using "parser.vx";
-using "types.vx";
-using "codegen.vx";
-using "driver.vx";
+import "lexer.vx";
+import "ast.vx";
+import "parser.vx";
+import "types.vx";
+import "codegen.vx";
+import "driver.vx";
 
 fn main() {
     println("Velox Stage 1 Compiler");

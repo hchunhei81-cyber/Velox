@@ -70,6 +70,21 @@ button:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
   gap: var(--space-sm);
 }
 
+.studio-link {
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink);
+  font-size: var(--text-xs);
+  font-weight: var(--display-weight);
+  transition: border-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out);
+}
+
+.studio-link:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
 .version-chip {
   padding: var(--space-2xs) var(--space-xs);
   border: var(--rule-hair) solid var(--color-rule-2);
@@ -529,6 +544,7 @@ html.js .back-top.visible { opacity: 1; pointer-events: auto; transform: transla
 @media (max-width: 700px) {
   .topbar { height: 64px; padding: 0 var(--space-md); }
   .version-chip { display: none; }
+  .studio-link { display: none; }
   .layout { display: block; }
   .sidebar { position: relative; top: auto; height: auto; padding: var(--space-sm) var(--space-md); border-right: 0; border-bottom: var(--rule-hair) solid var(--color-rule); }
   .side-label, .sidebar-note { display: none; }

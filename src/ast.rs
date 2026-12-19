@@ -57,13 +57,6 @@ pub enum MatchPattern {
 }
 
 #[derive(Debug, Clone)]
-pub struct SwitchArm {
-    pub patterns: Vec<Expr>,
-    pub is_default: bool,
-    pub value: Expr,
-}
-
-#[derive(Debug, Clone)]
 pub struct MatchArm {
     pub pattern: MatchPattern,
     pub guard: Option<Expr>,
@@ -119,11 +112,6 @@ pub enum Expr {
     MutRef(Box<Expr>),
     Deref(Box<Expr>),
     Cast(Box<Expr>, Ty),
-    Fuse {
-        source: Box<Expr>,
-        stages: Vec<FuseStage>,
-    },
-    Switch(Box<Expr>, Vec<SwitchArm>),
     Loop {
         label: Option<String>,
         body: Vec<Stmt>,
@@ -139,14 +127,24 @@ pub enum Expr {
         expr: Option<Box<Expr>>,
     },
     Join(Box<Expr>),
+    Grad {
+        var: String,
+        at: Box<Expr>,
+        body: Vec<Stmt>,
+    },
+    ParMap {
+        var: String,
+        iter: Box<Expr>,
+        body: Vec<Stmt>,
+    },
+    CaptureForeign {
+        lang: String,
+        env_args: Vec<(String, Expr)>,
+        ret_ty: Option<Ty>,
+        timeout_ms: Option<Box<Expr>>,
+        code: String,
+    },
     Located(Box<Expr>, crate::lexer::Span),
-}
-
-#[derive(Debug, Clone)]
-pub enum FuseStage {
-    Map(Expr),
-    Filter(Expr),
-    ReduceSum,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -207,14 +205,6 @@ pub enum Stmt {
         cond: Expr,
         else_body: Vec<Stmt>,
     },
-    Unless {
-        cond: Expr,
-        body: Vec<Stmt>,
-    },
-    Until {
-        cond: Expr,
-        body: Vec<Stmt>,
-    },
     Repeat {
         count: Expr,
         body: Vec<Stmt>,
@@ -224,10 +214,6 @@ pub enum Stmt {
         body: Vec<Stmt>,
     },
     Trace(Vec<Stmt>),
-    Retry {
-        count: Expr,
-        body: Vec<Stmt>,
-    },
     Batch {
         var: String,
         source: Expr,
@@ -239,9 +225,27 @@ pub enum Stmt {
         mutable: bool,
         values: Expr,
     },
+    MatrixDecl {
+        name: String,
+        mutable: bool,
+        rows: Vec<Vec<Expr>>,
+    },
     ForeignBlock {
         lang: String,
+        env_args: Vec<(String, Expr)>,
+        timeout_ms: Option<Box<Expr>>,
         code: String,
+    },
+    Sandbox(Vec<Stmt>),
+    Require(Expr),
+    Ensure(Expr),
+    Invariant(Expr),
+    With {
+        name: String,
+        mutable: bool,
+        init: Expr,
+        cleanup: Vec<Stmt>,
+        body: Vec<Stmt>,
     },
     Lock {
         name: Option<String>,
@@ -289,6 +293,9 @@ pub struct FnDef {
     pub origin: String,
     pub is_extern: bool, // Marks an FFI function
     pub cached: bool,
+    pub is_pure: bool,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
     pub type_params: Vec<GenericParam>,
     pub params: Vec<(String, Ty)>,
     pub default_params: Vec<Option<Expr>>,
@@ -378,4 +385,5 @@ pub struct Program {
     pub statics: Vec<StaticDef>,
     pub tests: Vec<TestDef>,
     pub python_imports: Vec<String>,
+    pub std_imports: Vec<String>,
 }

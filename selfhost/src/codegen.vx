@@ -366,12 +366,12 @@ fn cg_expr(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
     return "0";
 }
 
-fn cg_block(source: str, nodes: i64, block: i64, params: i64, body: i64) -> str {
+fn cg_block(source: str, nodes: i64, block: i64, params: i64, body: i64, is_main: bool) -> str {
     let mut result: str = "{\n";
     let mut statement: i64 = cg_node(nodes, block, 3);
 
     while statement >= 0 {
-        result = str_concat(result, cg_stmt(source, nodes, statement, params, body));
+        result = str_concat(result, cg_stmt(source, nodes, statement, params, body, is_main));
         statement = cg_node(nodes, statement, 7);
     }
     return str_concat(result, "}\n");
@@ -437,7 +437,7 @@ fn cg_parallel_reduction(source: str, nodes: i64, body_node: i64) -> str {
     return result;
 }
 
-fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
+fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64, is_main: bool) -> str {
     let kind: i64 = cg_node(nodes, node, 0);
 
     if kind == 6 {
@@ -484,23 +484,26 @@ fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
     }
     if kind == 9 {
         let value: i64 = cg_node(nodes, node, 3);
-        if value < 0 { return "    return;\n"; }
+        if value < 0 {
+            if is_main { return "    return 0;\n"; }
+            return "    return;\n";
+        }
         return str_concat("    return ",
             str_concat(cg_expr(source, nodes, value, params, body), ";\n"));
     }
     if kind == 10 {
         let condition: str = cg_expr(source, nodes, cg_node(nodes, node, 3), params, body);
-        let then_code: str = cg_block(source, nodes, cg_node(nodes, node, 4), params, body);
+        let then_code: str = cg_block(source, nodes, cg_node(nodes, node, 4), params, body, is_main);
         let otherwise: i64 = cg_node(nodes, node, 5);
         let mut result: str = str_concat("    if (", str_concat(condition,
             str_concat(") ", then_code)));
         if otherwise >= 0 {
             if cg_node(nodes, otherwise, 0) == 5 {
                 result = str_concat(result, str_concat("else ",
-                    cg_block(source, nodes, otherwise, params, body)));
+                    cg_block(source, nodes, otherwise, params, body, is_main)));
             } else {
                 result = str_concat(result, str_concat("else ",
-                    cg_stmt(source, nodes, otherwise, params, body)));
+                    cg_stmt(source, nodes, otherwise, params, body, is_main)));
             }
         }
         return result;
@@ -509,12 +512,12 @@ fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
         return str_concat("    while (",
             str_concat(cg_expr(source, nodes, cg_node(nodes, node, 3), params, body),
                 str_concat(") ",
-                    cg_block(source, nodes, cg_node(nodes, node, 4), params, body))));
+                    cg_block(source, nodes, cg_node(nodes, node, 4), params, body, is_main))));
     }
     if kind == 12 {
         let from: str = cg_expr(source, nodes, cg_node(nodes, node, 3), params, body);
         let to: str = cg_expr(source, nodes, cg_node(nodes, node, 4), params, body);
-        let loop_body: str = cg_block(source, nodes, cg_node(nodes, node, 5), params, body);
+        let loop_body: str = cg_block(source, nodes, cg_node(nodes, node, 5), params, body, is_main);
         let name_start: i64 = cg_node(nodes, node, 6);
         let mut name_end: i64 = name_start;
         while name_end < str_len(source) &&
@@ -545,7 +548,7 @@ fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
     if kind == 13 {
         let from: str = cg_expr(source, nodes, cg_node(nodes, node, 3), params, body);
         let to: str = cg_expr(source, nodes, cg_node(nodes, node, 4), params, body);
-        let loop_body: str = cg_block(source, nodes, cg_node(nodes, node, 5), params, body);
+        let loop_body: str = cg_block(source, nodes, cg_node(nodes, node, 5), params, body, is_main);
         let name_start: i64 = cg_node(nodes, node, 6);
         let mut name_end: i64 = name_start;
         while name_end < str_len(source) &&
@@ -801,7 +804,7 @@ fn cg_function(source: str, nodes: i64, function: i64) -> str {
     }
     if first == 1 { result = str_concat(result, "void"); }
     result = str_concat(result, ") ");
-    result = str_concat(result, cg_block(source, nodes, body, params, body));
+    result = str_concat(result, cg_block(source, nodes, body, params, body, str_eq(name, "main")));
     if str_eq(name, "main") {
         result = str_concat(result, "\n");
     }

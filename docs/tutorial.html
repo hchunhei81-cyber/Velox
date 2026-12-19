@@ -32,6 +32,7 @@
       </a>
       <div class="top-actions">
         <span class="version-chip">STAGE 1 / SELF-HOSTING</span>
+        <a class="studio-link" href="compiler.html">Studio ↗</a>
         <button class="lang-toggle" id="langToggle" type="button" aria-label="Switch language">EN</button>
       </div>
     </header>
@@ -138,7 +139,7 @@
           <div class="split">
             <div>
               <h3 data-i18n="fileExtTitle">源文件</h3>
-              <p data-i18n="fileExtP">Velox 源代码使用 <code>.vx</code> 扩展名。文件通常以 using 声明依赖，再定义结构体、函数和 main 入口。</p>
+              <p data-i18n="fileExtP">Velox 源代码使用 <code>.vx</code> 扩展名。文件通常以统一 <code>import</code> 声明依赖（<code>import "path.vx";</code>、<code>import std.&lt;module&gt;;</code>、<code>import py.&lt;module&gt;;</code>），再定义结构体、函数和 main 入口。</p>
             </div>
             <div>
               <h3 data-i18n="styleTitle">推荐格式</h3>
@@ -297,9 +298,11 @@ fn main() {
         <section class="doc-section" id="modules">
           <div class="section-kicker">09 / MODULES</div>
           <h2 data-i18n="modulesTitle">模块与依赖</h2>
-          <p data-i18n="modulesP">当前项目使用 <code>using "path.vx";</code> 引入其他源文件。依赖路径按引用文件位置解析；编译器会收集依赖并在依赖方之前处理。</p>
+          <p data-i18n="modulesP">Velox 统一使用 <code>import</code> 引入本地源文件（<code>import "path.vx";</code>）、标准库能力模块（<code>import std.&lt;module&gt;;</code>）与 Python 模块（<code>import py.&lt;module&gt;;</code>）。基础语法零 import 可用；高级功能（外语块、并发、ML、安全契约等）需显式导入对应 <code>std.*</code> 模块，否则报 <code>E0504</code>。</p>
           <div class="code-card"><div class="code-head"><span>IMPORT A SOURCE FILE</span></div><pre><code>// main.vx
-using "math.vx";
+import "math.vx";
+import std.ml;
+import py.math;
 
 fn main() {
     println(add(20, 22));
@@ -325,8 +328,6 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>impl</code></td><td>为类型实现 trait 或提供方法实现。</td><td><code>impl Display for Point { fn to_text(self) -> str { return "Point"; } }</code></td></tr>
               <tr><td><code>where</code></td><td data-i18n="kwWhere">在泛型参数列表之后声明 trait 约束；约束会由类型检查器验证。</td><td><code>fn add&lt;T&gt;(a: T, b: T) where T: Numeric -&gt; T { return a + b; }</code></td></tr>
               <tr><td><code>enum</code></td><td>声明有限取值集合的枚举类型。</td><td><code>enum Direction { North, South }</code></td></tr>
-              <tr><td><code>async</code></td><td data-i18n="kwAsync">声明立即执行并立即完成的函数；当前不会创建后台任务或并发 Future。</td><td><code>async fn ready() -&gt; i64 { return 42; }</code></td></tr>
-              <tr><td><code>await</code></td><td data-i18n="kwAwait">取出立即完成调用的结果；当前语义是同步求值，不会挂起或切换任务。</td><td><code>let value = await ready();</code></td></tr>
               <tr><td><code>spawn</code></td><td data-i18n="kwSpawn">在后台线程运行表达式或代码块，并返回可交给 <code>join</code> 的 <code>Task&lt;T&gt;</code> 句柄。</td><td><code>let task = spawn { return 42; };</code></td></tr>
               <tr><td><code>join</code></td><td data-i18n="kwJoin">等待一个 <code>Task&lt;T&gt;</code> 完成；有返回值时取回结果，无返回值任务只等待完成。</td><td><code>let answer = join task;</code></td></tr>
               <tr><td><code>lock</code></td><td data-i18n="kwLock">互斥执行代码块；不带名称时使用全局锁，带字符串名称时使用该名称对应的锁。</td><td><code>lock "counter" { TOTAL = TOTAL + 1; }</code></td></tr>
@@ -340,7 +341,6 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>loop</code></td><td>开始无条件循环；通常配合 <code>break</code> 或 <code>return</code>退出。</td><td><code>loop { break; }</code></td></tr>
               <tr><td><code>let</code></td><td>声明不可变变量绑定。</td><td><code>let count: i64 = 10;</code></td></tr>
               <tr><td><code>mut</code></td><td>修饰 <code>let</code> 声明，允许变量重新赋值。</td><td><code>let mut count: i64 = 10; count = 11;</code></td></tr>
-              <tr><td><code>seal</code></td><td data-i18n="kwSeal">声明不可重新赋值的绑定，与不带 <code>mut</code> 的 <code>let</code> 一样不可变。</td><td><code>seal answer: i64 = 42;</code></td></tr>
               <tr><td><code>as</code></td><td data-i18n="kwAs">显式转换数值类型；目前仅支持 <code>i64</code> 与 <code>f64</code> 之间转换。</td><td><code>let ratio: f64 = count as f64;</code></td></tr>
               <tr><td><code>return</code></td><td>立即从函数返回；带值时写返回表达式。</td><td><code>if ok { return value; }</code></td></tr>
               <tr><td><code>break</code></td><td>跳出当前循环或带标签的循环块。</td><td><code>while true { break; }</code></td></tr>
@@ -350,19 +350,12 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>while</code></td><td>只要条件为真就重复执行代码块。</td><td><code>while count &gt; 0 { count = count - 1; }</code></td></tr>
               <tr><td><code>for</code></td><td>遍历范围或可迭代序列。</td><td><code>for i in 0..5 { println(i); }</code></td></tr>
               <tr><td><code>in</code></td><td>把 <code>for</code> 循环中的迭代变量与范围或集合连接起来。</td><td><code>for item in 0..10 { println(item); }</code></td></tr>
-              <tr><td><code>parallel</code></td><td>配合 <code>for</code> 并行遍历整数范围；共享写入须符合并行归约规则。</td><td><code>parallel for i in 0..100 { println(i); }</code></td></tr>
-              <tr><td><code>pulse</code></td><td data-i18n="kwPulse">循环执行代码块，并在每轮代码块后等待指定的整数毫秒；使用 <code>break</code> 或 <code>return</code> 结束。</td><td><code>pulse every 100ms { sample(); }</code></td></tr>
-              <tr><td><code>shard</code></td><td data-i18n="kwShard">将数值列表切成指定大小的分片，并并行处理每个分片；循环变量是一个列表。</td><td><code>shard part in readings size 256 { analyze(part); }</code></td></tr>
-              <tr><td><code>fuse</code></td><td data-i18n="kwFuse">将数值列表的 <code>map</code>、<code>filter</code> 与 <code>reduce sum</code> 融合到单次遍历；map 保持元素类型。</td><td><code>let total = fuse values { map value * value; filter value &gt; 10; reduce sum; };</code></td></tr>
+              <tr><td><code>parallel</code></td><td>配合 <code>for</code> 并行遍历整数范围；共享写入须符合并行归约规则，并已支持线程安全的外语代码块。</td><td><code>parallel for i in 0..100 { println(i); }</code></td></tr>
               <tr><td><code>defer</code></td><td>延迟执行清理工作，直至所在作用域退出。</td><td><code>defer { println("cleaned"); }</code></td></tr>
               <tr><td><code>guard</code></td><td>守卫条件；条件不满足时执行提前退出分支。</td><td><code>guard ready else { return; }</code></td></tr>
-              <tr><td><code>unless</code></td><td>条件为假时执行代码块。</td><td><code>unless complete { retry(); }</code></td></tr>
-              <tr><td><code>until</code></td><td>重复执行，直到条件变为真。</td><td><code>until ready { poll(); }</code></td></tr>
               <tr><td><code>repeat</code></td><td>按给定的非负整数次数重复执行代码块。</td><td><code>repeat 3 { tick(); }</code></td></tr>
-              <tr><td><code>match</code></td><td>根据值的模式选择分支。</td><td><code>match value { 0 =&gt; "zero", _ =&gt; "other" }</code></td></tr>
-              <tr><td><code>switch</code></td><td>按可能值选择分支或动作；属于 lexer/LSP 已识别词汇。</td><td><code>switch mode { 0 =&gt; run_quick(), _ =&gt; run_full() }</code></td></tr>
-              <tr><td><code>using</code></td><td>引入另一个 Velox 源文件作为依赖。</td><td><code>using "math.vx";</code></td></tr>
-              <tr><td><code>import</code></td><td>导入模块或外部语言内容。</td><td><code>import math;</code></td></tr>
+              <tr><td><code>match</code></td><td>根据值的模式选择分支（穷尽检查报 <code>E0406</code>）。</td><td><code>match value { 0 =&gt; "zero", _ =&gt; "other" }</code></td></tr>
+              <tr><td><code>import</code></td><td>统一导入本地文件（<code>import "a.vx";</code>）、标准库（<code>import std.ml;</code>）及任意 Python/pip 模块（<code>import py.math;</code> / <code>import py.numpy;</code>）。</td><td><code>import py.cmath; import std.foreign;</code></td></tr>
               <tr><td><code>pub</code></td><td>将函数、结构体或其他模块项公开。</td><td><code>pub fn export_name() { }</code></td></tr>
               <tr><td><code>export</code></td><td>声明模块项可供外部导出或访问。</td><td><code>export fn public_api() { }</code></td></tr>
               <tr><td><code>true / false</code></td><td>布尔字面量，分别表示真和假。</td><td><code>let ready: bool = true; let done: bool = false;</code></td></tr>
@@ -371,16 +364,19 @@ fn add(a: i64, b: i64) -> i64 {
               <tr><td><code>bool</code></td><td>布尔值类型，只包含 <code>true</code> 和 <code>false</code>。</td><td><code>let active: bool = true;</code></td></tr>
               <tr><td><code>str</code></td><td>字符串类型，用双引号字面量表示文本。</td><td><code>let name: str = "Ada";</code></td></tr>
               <tr><td><code>void</code></td><td>旧式无返回值标记；当前示例不再使用，直接省略 <code>-&gt; void</code>。</td><td><code>fn log() { println("done"); }</code></td></tr>
-              <tr><td><code>python</code></td><td>标记 Python 外部代码块或 Python 相关片段。</td><td><code>python { "print('hello')" }</code></td></tr>
-              <tr><td><code>rust</code></td><td>标记 Rust 外部代码块或 Rust 相关片段。</td><td><code>rust { "fn native() {}" }</code></td></tr>
-              <tr><td><code>java</code></td><td>标记 Java 外部代码块或 Java 相关片段。</td><td><code>java { "class Native {}" }</code></td></tr>
-              <tr><td><code>sh</code></td><td>标记 Shell 外部代码块或 Shell 命令片段。</td><td><code>sh { "echo hello" }</code></td></tr>
+              <tr><td><code>capture</code></td><td>调用外语块并捕获返回值，支持 <code>-&gt; T</code> JSON 强类型反序列化（<code>vx_return</code>）与 <code>timeout ms</code>。</td><td><code>let r = capture python(x: 3) -&gt; i64 { vx_return(x * x) };</code></td></tr>
+              <tr><td><code>python</code></td><td>通过 <code>python3</code> 执行（需 <code>import std.foreign;</code>），支持任意 JSON 双向传值。</td><td><code>python { print("hello") }</code></td></tr>
+              <tr><td><code>rust / c / cpp / go / java</code></td><td>真实编译并按内容哈希缓存执行（需 <code>import std.foreign;</code> 与对应编译器/JDK）。</td><td><code>rust { println!("ok"); }</code></td></tr>
+              <tr><td><code>sh / js / ts / ruby / lua / r / julia</code></td><td>通过对应解释器执行（需 <code>import std.foreign;</code>），默认隔离敏感环境变量并支持超时强杀。</td><td><code>js { console.log("ok"); }</code></td></tr>
               <tr><td><code>bench</code></td><td>测量代码块耗时，并在正常执行到块尾时输出结果。</td><td><code>bench "scan" { run_once(); }</code></td></tr>
               <tr><td><code>trace</code></td><td data-i18n="kwTrace">修饰函数，逐次记录调用序号与耗时；包含提前返回路径。</td><td><code>trace fn analyze() -&gt; i64 { return 1; }</code></td></tr>
-              <tr><td><code>retry</code></td><td>在失败后重试操作；次数或策略以实现支持为准。</td><td><code>retry 3 { connect(); }</code></td></tr>
+              <tr><td><code>fallback</code></td><td>按顺序尝试多个分支，遇到首个 <code>Ok</code> 立即短路返回，全部失败则返回 <code>default</code>。</td><td><code>let v = fallback { try =&gt; a(), default =&gt; b() };</code></td></tr>
+              <tr><td><code>budget</code></td><td>为代码块声明时间（<code>time</code>）与内存（<code>mem_mb</code>）预算，超时执行可选 <code>else</code> 分支。</td><td><code>budget(time: 500, mem_mb: 256) { work(); } else { stop(); }</code></td></tr>
+              <tr><td><code>checkpoint</code></td><td>为长时间运行的代码块声明检查点路径与可选 <code>every</code> 步长，支持断点恢复语义。</td><td><code>checkpoint "/tmp/job.ckpt" every 10 { step(); }</code></td></tr>
               <tr><td><code>batch</code></td><td>把列表切成多个批次，并在每次循环中绑定一个列表切片。</td><td><code>batch part in items size 64 { process(part); }</code></td></tr>
               <tr><td><code>cache</code></td><td>标记可缓存的函数或计算结果。</td><td><code>cache fn expensive(n: i64) -> i64 { return n * n; }</code></td></tr>
-              <tr><td><code>tensor</code></td><td>声明张量数据；当前声明语法接收列表表达式。</td><td><code>tensor weights = [0.1, 0.2];</code></td></tr>
+              <tr><td><code>memo_disk</code></td><td>声明带磁盘缓存语义的函数修饰符，避免重复计算。</td><td><code>memo_disk fn fib_like(n: i64) -> i64 { return n * 2; }</code></td></tr>
+              <tr><td><code>tensor</code></td><td>声明张量数据，支持 <code>tensor[N]</code> 与 <code>matrix[R, C]</code> 形状标注。</td><td><code>let v: tensor[3] = [1.0, 2.0, 3.0]; let m: matrix[2, 2] = [1.0, 2.0, 3.0, 4.0];</code></td></tr>
               <tr><td><code>print</code></td><td>输出数值、布尔值或文本，不自动换行。</td><td><code>print("hello");</code></td></tr>
               <tr><td><code>println</code></td><td>输出值并在末尾换行。</td><td><code>println("hello");</code></td></tr>
               <tr><td><code>write</code></td><td>向输出目标写入内容。</td><td><code>write("hello");</code></td></tr>

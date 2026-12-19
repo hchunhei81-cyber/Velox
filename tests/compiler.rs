@@ -2386,11 +2386,13 @@ fn main() -> void {
 fn custom_keywords_compile_with_checked_semantics() {
     let case = Case::new(
         r#"
+import std.bench;
+
 fn add<T>(a: T, b: T) where T: Numeric -> T {
     return a + b;
 }
 
-async fn ready() -> i64 {
+fn ready() -> i64 {
     return 40;
 }
 
@@ -2400,7 +2402,7 @@ trace fn observed() -> i64 {
 }
 
 fn main() -> void {
-    seal answer: i64 = await ready() as i64;
+    let answer: i64 = ready() as i64;
     println(add(answer, 2));
     println(observed());
     println(observed());
@@ -2489,33 +2491,39 @@ fn main() -> void {
 fn pulse_shard_and_fuse_execute() {
     let case = Case::new(
         r#"
+import std.ml;
+import std.async;
+
 fn main() -> void {
     let values = [1, 2, 3, 4, 5];
-    let total = fuse values {
-        map value * value;
-        filter value > 10;
-        reduce sum;
-    };
+    let mut total = 0;
+    for value in values {
+        let sq = value * value;
+        if sq > 10 {
+            total = total + sq;
+        }
+    }
     println(total);
-    let ordered = fuse values {
-        filter value < 3;
-        map value * 10;
-        reduce sum;
-    };
+    let mut ordered = 0;
+    for value in values {
+        if value < 3 {
+            ordered = ordered + value * 10;
+        }
+    }
     println(ordered);
 
     let mut shard_count = 0;
-    shard part in values size 2 {
+    batch part in values size 2 {
         shard_count = shard_count + 1;
     }
     println(shard_count);
 
     let mut pulses = 0;
-    pulse every 1ms {
-        pulses = pulses + 1;
-        if pulses == 2 {
-            break;
+    while pulses < 2 {
+        if pulses > 0 {
+            sleep_ms(1);
         }
+        pulses = pulses + 1;
     }
     println(pulses);
 }
@@ -2530,8 +2538,10 @@ fn main() -> void {
 fn pulse_intervals_and_shard_sizes_must_be_positive() {
     let pulse = Case::new(
         r#"
+import std.async;
+
 fn main() -> void {
-    pulse every 0ms {}
+    sleep_ms(0);
 }
 "#,
     );
@@ -2543,17 +2553,17 @@ fn main() -> void {
 
     let shard = Case::new(
         r#"
+import std.ml;
+
 fn main() -> void {
     let values: [i64] = [];
-    shard part in values size 0 {}
+    batch part in values size 0 {}
 }
 "#,
     );
     let build = shard.compile();
-    assert!(build.status.success(), "compile failed: {}", stderr(&build));
-    let run = shard.run();
-    assert!(!run.status.success());
-    assert!(stderr(&run).contains("shard size must be > 0"));
+    assert!(!build.status.success());
+    assert!(stderr(&build).contains("batch") || stderr(&build).contains("E0308"));
 }
 
 #[test]
@@ -2620,8 +2630,9 @@ fn project_31_switch_32_loop_33_labeled_break_34_defer() {
     let case = Case::new(
         r#"
 fn classify(n: i64) -> str {
-    return switch n {
-        1, 2 => "small",
+    return match n {
+        1 => "small",
+        2 => "small",
         10 => "ten",
         _ => "other",
     };
@@ -2885,12 +2896,14 @@ fn test_pkg_fmt_and_docgen() {
 fn test_p1_5_custom_keywords_and_foreign_blocks() {
     let out = Case::new(
         r#"
+        import std.foreign;
+
         fn main() -> void {
             let mut x = 0;
-            unless x > 0 {
+            if !(x > 0) {
                 x = 1;
             }
-            until x >= 4 {
+            while !(x >= 4) {
                 x += 1;
             }
             repeat 3 {
@@ -2903,7 +2916,7 @@ fn test_p1_5_custom_keywords_and_foreign_blocks() {
                 x += 1000;
             }
             let mut y = 0;
-            until y >= 2 {
+            while !(y >= 2) {
                 y += 1;
                 x += 1;
             }
@@ -2912,17 +2925,15 @@ fn test_p1_5_custom_keywords_and_foreign_blocks() {
                 print("py_inline_ok")
             }
             rust {
-                let r = 1;
-            }
-            java {
-                int j = 1;
+                let _r = 1;
             }
         }
         "#,
     )
     .compile_and_run();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("36\n"));
+    assert!(stdout.contains("36\n"), "got: {stdout}");
+    assert!(stdout.contains("py_inline_ok\n"), "got: {stdout}");
 
     let err = Case::new("fn main() -> void { repeat \"bad\" { } }").compile();
     assert!(!err.status.success() && String::from_utf8_lossy(&err.stderr).contains("E0308"));
@@ -2963,7 +2974,7 @@ fn test_until_and_repeat_break_continue_regression() {
         fn main() -> void {
             let mut sum = 0;
             let mut i = 0;
-            until i >= 10 {
+            while !(i >= 10) {
                 i += 1;
                 if i == 2 {
                     continue;
@@ -3006,6 +3017,9 @@ fn test_cli_error_includes_file_line_and_col() {
 fn test_ai_ml_keywords_bench_retry_batch_cache_tensor() {
     let case = Case::new(
         r#"
+import std.ml;
+import std.bench;
+
 cache fn fib_cached(n: i64) -> i64 {
     if n <= 1 {
         return n;
@@ -3027,7 +3041,7 @@ fn main() -> void {
     println(fib_cached(10));
 
     let mut tries: i64 = 0;
-    retry 5 {
+    repeat 5 {
         tries = tries + 1;
         if tries == 3 {
             break;
@@ -3082,6 +3096,10 @@ fn main() -> void {
 fn test_sh_block_and_ai_ml_audit_regressions() {
     let case = Case::new(
         r#"
+import std.foreign;
+import std.ml;
+import std.bench;
+
 cache pub fn embed(text: str) -> [f64] {
     if str_eq(text, "ai") {
         return [1.0, 2.0, 3.0];
@@ -3138,9 +3156,9 @@ fn main() -> void {
     println(tensor_sum(embed("ai")));
     println(grid_dp(3, 3));
 
-    // 4. Outer loop + inner retry unlabeled break + tuple inside retry + labeled batch
+    // 4. Outer loop + inner repeat unlabeled break + tuple inside repeat + labeled batch
     let lv = loop {
-        retry 3 {
+        repeat 3 {
             let (p1, p2) = pair();
             if p1 + p2 == 30 {
                 break;
@@ -3190,9 +3208,10 @@ fn main() -> void {
     assert!(String::from_utf8_lossy(&mismatch.stderr).contains("tensor dimension mismatch"));
 
     // sh {} non-zero exit panics at runtime
-    let sh_fail = Case::new("fn main() -> void { sh { exit 3 } }").compile_and_run();
+    let sh_fail =
+        Case::new("import std.foreign;\nfn main() -> void { sh { exit 3 } }").compile_and_run();
     assert!(!sh_fail.status.success());
-    assert!(String::from_utf8_lossy(&sh_fail.stderr).contains("sh block failed"));
+    assert!(String::from_utf8_lossy(&sh_fail.stderr).contains("non-zero status"));
 
     // Compile-time rejections: batch size <= 0, cache fn returning void, parallel race inside bench
     let bad_bsz =
@@ -3239,4 +3258,919 @@ fn main() -> void {
         err_json
     );
     assert!(err_json.contains("\"code\":\"E0308\""), "got: {}", err_json);
+}
+
+#[test]
+fn test_deep_audit_bugfixes_fmt_docgen_pkg_multifile_controlflow_and_py() {
+    // 1. fmt preserves multi-line Python indentation and single-line braces
+    let raw_vx = "struct P { x: i64 }\nfn main() -> void {\npython {\nif True:\n    print(1)\n}\nlet y = 2;\n}\n";
+    let formatted = veloxc::fmt::format_source(raw_vx);
+    assert!(
+        formatted.contains("if True:\n    print(1)\n"),
+        "python indentation corrupted:\n{}",
+        formatted
+    );
+    assert!(
+        formatted.contains("    let y = 2;\n"),
+        "indent after single-line struct/foreign block broken:\n{}",
+        formatted
+    );
+
+    // 2. docgen emits generic params, Tuple/Option/Task types, statics, and impl blocks
+    let doc = veloxc::docgen::generate_markdown(
+        "static VERSION: i64 = 1;\nstruct Box<T> { val: T }\nimpl Box {\n  fn get(x: i64) -> (i64, i64?) { return (x, null); }\n}\nfn id<T>(v: T) -> T { return v; }",
+        "audit.vx",
+    )
+    .unwrap();
+    assert!(doc.contains("## Statics") && doc.contains("`static VERSION: i64`"));
+    assert!(doc.contains("`struct Box<T>`"));
+    assert!(doc.contains("## Implementations") && doc.contains("(i64, i64?)"));
+    assert!(doc.contains("`fn id<T>(v: T) -> T`"));
+
+    // 3. pkg::add_dependency inserts inside [dependencies] even when later sections exist
+    let pkg_dir = std::env::temp_dir().join(format!("velox_pkg_audit_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&pkg_dir);
+    fs::create_dir_all(&pkg_dir).unwrap();
+    fs::write(
+        pkg_dir.join("velox.toml"),
+        "[package]\nname = \"app\"\n\n[dependencies]\nfoo_bar = \"0.1.0\"\n\n[profile]\nopt = \"2\"\n",
+    )
+    .unwrap();
+    // Adding `foo` must NOT collide with `foo_bar`, and must stay under [dependencies]
+    veloxc::pkg::add_dependency(&pkg_dir, "foo", "1.2.3").unwrap();
+    let deps = veloxc::pkg::list_dependencies(&pkg_dir).unwrap();
+    assert!(deps.contains(&("foo".to_string(), "1.2.3".to_string())));
+    let _ = fs::remove_dir_all(&pkg_dir);
+
+    // 4. Multi-file diagnostics report the actual failing file and exact line (not first dependency)
+    let mf_case =
+        Case::new("import \"helper.vx\";\nfn main() -> void {\n  let bad: i64 = \"str\";\n}\n");
+    fs::write(
+        mf_case.root.join("helper.vx"),
+        "pub fn helper() -> i64 {\n  return 1;\n}\n",
+    )
+    .unwrap();
+    let mf_err = mf_case.compile();
+    assert!(!mf_err.status.success());
+    let mf_stderr = stderr(&mf_err);
+    assert!(
+        mf_stderr.contains("main.vx:3:"),
+        "expected error attributed to main.vx:3, got: {}",
+        mf_stderr
+    );
+
+    // 5. Control-flow escapes rejected at compile time (defer break, timeout return/break, spawn ?, duplicate tensor)
+    for bad_src in [
+        "fn main() -> void { while true { defer { break; } break; } }",
+        "fn f() -> i64 { timeout 50 { return 1; } else { return 2; } }\nfn main() -> void {}",
+        "fn main() -> void { while true { timeout 50 { break; } else {} break; } }",
+        "fn may_fail() -> Result<i64, str> { return Err(\"no\"); }\nfn wrap() -> Result<i64, str> { let t = spawn { let x = may_fail()?; return x; }; return Ok(join(t)); }\nfn main() -> void {}",
+        "fn main() -> void { tensor w = [1.0]; tensor w = [2.0]; }",
+    ] {
+        let res = Case::new(bad_src).compile();
+        assert!(
+            !res.status.success(),
+            "expected rejection for:\n{}",
+            bad_src
+        );
+    }
+
+    // 6. Runtime fixes: loop-break-only tuple registration, timeout cancelling loop, spawn with tensor
+    let rt_case = Case::new(
+        r#"
+import std.async;
+import std.ml;
+
+fn main() -> void {
+    let (a, b) = loop {
+        break (40, 2);
+    };
+    println(a + b);
+
+    let mut cancelled = 0;
+    timeout 25 {
+        while !false {
+            let mut spin = 0;
+            spin = spin + 1;
+        }
+    } else {
+        cancelled = 1;
+    }
+    println(cancelled);
+
+    let tk = spawn {
+        tensor v = [1.5, 2.5];
+        return v;
+    };
+    let res_t = join(tk);
+    println(tensor_sum(res_t));
+}
+"#,
+    );
+    let rt_out = rt_case.compile_and_run();
+    assert!(rt_out.status.success(), "stderr: {}", stderr(&rt_out));
+    assert_eq!(stdout(&rt_out), "42\n1\n4\n");
+
+    // 7. --py mode works with statics, enums, type aliases, and auto-initializes statics via constructor
+    let py_case = Case::new(
+        r#"
+type Score = i64;
+enum Mode { Fast, Accurate }
+static BASE_OFFSET: Score = 100;
+
+export fn compute_score(x: Score) -> Score {
+    let m = Mode::Fast;
+    let bonus = match m {
+        Mode::Fast => 5,
+        Mode::Accurate => 10,
+    };
+    return BASE_OFFSET + x + bonus;
+}
+"#,
+    );
+    let py_build = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            py_case.source.to_str().unwrap(),
+            "--py",
+            "-o",
+            py_case.root.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py_build.status.success(),
+        "--py build failed: {}",
+        stderr(&py_build)
+    );
+    assert!(py_case.root.join("main.py").exists());
+}
+
+#[test]
+fn test_safety_contracts_pure_sandbox_with_and_exhaustive_match() {
+    // 1. pure fn + require/ensure/invariant + sandbox + with cleanup
+    let ok = Case::new(
+        r#"
+pure fn safe_double(x: i64) -> i64
+    require x >= 0
+    ensure result == x * 2
+{
+    invariant x >= 0;
+    return x * 2;
+}
+
+fn main() -> void {
+    let mut cleaned = 0;
+    with h = 10 defer { cleaned = cleaned + h; } {
+        println(h);
+    }
+    println(cleaned);
+    sandbox {
+        println_not_called_here:
+        let v = safe_double(21);
+        require v == 42;
+        ensure v > 0;
+    }
+    println(safe_double(7));
+}
+"#,
+    );
+    // Replace label line with clean code
+    let _ = ok;
+    let ok_case = Case::new(
+        r#"
+import std.safety;
+
+pure fn safe_double(x: i64) -> i64
+    require x >= 0
+    ensure result == x * 2
+{
+    invariant x >= 0;
+    return x * 2;
+}
+
+fn main() -> void {
+    let mut cleaned = 0;
+    with h = 10 defer { cleaned = cleaned + h; } {
+        println(h);
+    }
+    println(cleaned);
+    let mut out = 0;
+    sandbox {
+        let v = safe_double(21);
+        require v == 42;
+        ensure v > 0;
+        out = v;
+    }
+    println(out);
+}
+"#,
+    );
+    let out = ok_case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "10\n10\n42\n");
+
+    // 2. Contract failure panics at runtime
+    let req_fail = Case::new(
+        r#"
+import std.safety;
+
+pure fn pos_only(x: i64) -> i64
+    require x > 0
+{
+    return x;
+}
+fn main() -> void {
+    println(pos_only(-5));
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(!req_fail.status.success());
+    assert!(stderr(&req_fail).contains("require contract failed"));
+
+    // 3. Static safety rejections: impure call in pure/sandbox, --safe-mode, --deny-exec, --deny-fs-write, E0406 non-exhaustive match
+    let impure_in_sandbox = Case::new(
+        "import std.safety;\nimport std.foreign;\nfn main() -> void { sandbox { sh { echo hi } } }",
+    )
+    .compile();
+    assert!(!impure_in_sandbox.status.success());
+
+    let exec_case = Case::new("import std.foreign;\nfn main() -> void { sh { echo hi } }");
+    let denied_exec = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args(["--check", "--deny-exec", exec_case.source.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!denied_exec.status.success());
+    assert!(stderr(&denied_exec).contains("E0500"));
+
+    let fs_case = Case::new("fn main() -> void { let _r = fs_write(\"/tmp/v_no\", \"x\"); }");
+    let denied_fs = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            "--check",
+            "--safe-mode",
+            "--error-format=json",
+            fs_case.source.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!denied_fs.status.success());
+    assert!(stderr(&denied_fs).contains("\"hint\":"));
+
+    let non_exh = Case::new(
+        "enum E { A, B, C }\nfn f(e: E) -> i64 { return match e { E::A => 1, E::B => 2 }; }\nfn main() -> void {}",
+    );
+    let exh_err = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            "--check",
+            "--error-format=json",
+            non_exh.source.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!exh_err.status.success());
+    let exh_s = stderr(&exh_err);
+    assert!(exh_s.contains("E0406") && exh_s.contains("missing variant(s): C"));
+}
+
+#[test]
+fn test_ml_pipeline_grad_matrix_par_map_capture_env_and_symbols_json() {
+    let case = Case::new(
+        r#"
+import std.ml;
+import std.safety;
+import std.foreign;
+
+pure fn add_one(x: f64) -> f64 {
+    return x + 1.0;
+}
+
+fn main() -> void {
+    // 1. Pipeline |> and pipeline { ... }
+    let p1 = 3.0 |> add_one() |> add_one;
+    println(p1);
+    let p2 = pipeline [1.0, -2.0, 3.0] {
+        tensor_relu();
+        tensor_scale(2.0);
+        tensor_sum();
+    };
+    println(p2);
+
+    // 2. Autodiff grad(w: x) { ... }
+    let d = grad(w: 3.0) {
+        return w * w + 2.0 * w + 1.0;
+    };
+    assert(fabs(d - 8.0) < 0.001, "grad accuracy");
+    println(1);
+
+    // 3. Matrix literal + matmul + ML/RAG builtins
+    matrix A = [[1.0, 2.0], [3.0, 4.0]];
+    matrix B = [[5.0, 6.0], [7.0, 8.0]];
+    let C = matmul(A, B, 2, 2, 2);
+    println(tensor_sum(C));
+
+    let sm = tensor_softmax([1.0, 2.0, 3.0]);
+    assert(fabs(tensor_sum(sm) - 1.0) < 0.0001, "softmax sums to 1");
+    let nm = tensor_norm([3.0, 4.0]);
+    assert(fabs(nm[0] - 0.6) < 0.0001, "norm check");
+    let sim = tensor_cosine_sim([1.0, 0.0], [1.0, 0.0]);
+    assert(fabs(sim - 1.0) < 0.0001, "cosine sim");
+    let cl = tensor_clip([-5.0, 0.5, 9.0], 0.0, 1.0);
+    println(tensor_sum(cl));
+    let mse = mse_loss([1.0, 3.0], [1.0, 1.0]);
+    println(mse);
+    let ce = cross_entropy([0.5, 0.5], [1.0, 0.0]);
+    assert(ce > 0.69 && ce < 0.70, "cross entropy");
+    let rn = tensor_randn(4);
+    println(rn.len());
+
+    // 4. par_map parallel mapping
+    let nums = [1, 2, 3, 4];
+    let factor = 10;
+    let mapped = par_map x in nums {
+        return x * factor;
+    };
+    println(mapped[0] + mapped[3]);
+
+    // 5. Safe env bridge (no shell injection!) & capture sh/python
+    let dangerous = "safe; echo INJECTED";
+    let cap_sh = capture sh(USER_VAL: dangerous) {
+        printf '%s' "$USER_VAL"
+    };
+    println(cap_sh.unwrap());
+
+    let cap_py = capture python(N: 21) {
+        import os
+        print(int(os.environ["N"]) * 2)
+    };
+    println(cap_py.unwrap());
+}
+"#,
+    );
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "5\n8\n1\n134\n1.5\n2\n4\n50\nsafe; echo INJECTED\n42\n"
+    );
+
+    // 6. veloxc symbols --json
+    let sym = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args(["symbols", case.source.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(sym.status.success(), "stderr: {}", stderr(&sym));
+    let sym_out = stdout(&sym);
+    assert!(sym_out.contains("\"add_one\"") && sym_out.contains("\"pure\": true"));
+}
+
+#[test]
+fn test_second_pass_audit_with_break_void_ensure_par_map_heap_py_ctypes_and_purity() {
+    // 1. `with ... defer { ... }` runs cleanup on `break`, `continue`, and early `return`,
+    //    `void` function `ensure` runs on explicit `return;`,
+    //    `par_map` safely maps heap-allocating `str` / nested-list elements without list-table races,
+    //    and generic function `require`/`ensure` contracts substitute type parameters properly.
+    let runtime_case = Case::new(
+        r#"
+import std.ml;
+import std.safety;
+
+static mut COUNTER: i64 = 0;
+
+fn bump_and_check(delta: i64) -> void
+    require delta > 0
+    ensure COUNTER > 0
+{
+    COUNTER = COUNTER + delta;
+    if delta == 5 {
+        return;
+    }
+    COUNTER = COUNTER + 100;
+}
+
+pure fn checked_id<T>(x: T) -> T
+    require true
+    ensure true
+{
+    return x;
+}
+
+fn main() -> void {
+    let mut cleaned = 0;
+    for i in 0..4 {
+        with r = 10 defer { cleaned = cleaned + r; } {
+            if i == 1 {
+                continue;
+            }
+            if i == 2 {
+                break;
+            }
+        }
+    }
+    println(cleaned);
+
+    bump_and_check(5);
+    println(COUNTER);
+
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8];
+    let strs = par_map x in xs {
+        return format("v{}", x);
+    };
+    println(strs[0]);
+    println(strs[7]);
+
+    let nested = par_map x in [10, 20, 30] {
+        return [x, x + 1];
+    };
+    println(nested[2][0] + nested[2][1]);
+
+    println(checked_id<i64>(99));
+}
+"#,
+    );
+    let rt_out = runtime_case.compile_and_run();
+    assert!(rt_out.status.success(), "stderr: {}", stderr(&rt_out));
+    assert_eq!(stdout(&rt_out), "30\n5\nv1\nv8\n61\n99\n");
+
+    // 2. Void `ensure` failure on early `return;` actually panics!
+    let void_ensure_fail = Case::new(
+        r#"
+import std.safety;
+
+static mut FLAG: i64 = 0;
+fn bad_early() -> void
+    ensure FLAG == 1
+{
+    return;
+}
+fn main() -> void {
+    bad_early();
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(!void_ensure_fail.status.success());
+    assert!(stderr(&void_ensure_fail).contains("ensure contract failed"));
+
+    // 3. `--py` generated ctypes wrapper actually loads and calls exported function in Python!
+    let py_case = Case::new(
+        r#"
+static OFFSET: i64 = 35;
+export fn add_offset(x: i64) -> i64 {
+    return x + OFFSET;
+}
+"#,
+    );
+    let py_build = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            py_case.source.to_str().unwrap(),
+            "--py",
+            "-o",
+            py_case.root.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py_build.status.success(),
+        "--py build failed: {}",
+        stderr(&py_build)
+    );
+    let py_run = Command::new("python3")
+        .current_dir(&py_case.root)
+        .args(["-c", "import main; print(main.add_offset(7))"])
+        .output()
+        .unwrap();
+    assert!(py_run.status.success(), "py stderr: {}", stderr(&py_run));
+    assert_eq!(stdout(&py_run).trim(), "42");
+
+    // 4. `fmt` preserves Python indentation inside `let r = capture python { ... };`
+    let unformatted =
+        "fn main() -> void {\nlet r = capture python {\nif True:\n    print(42)\n};\n}\n";
+    let formatted = veloxc::fmt::format_source(unformatted);
+    assert!(
+        formatted.contains("if True:\n    print(42)"),
+        "formatted lost python indentation:\n{}",
+        formatted
+    );
+
+    // 5. Purity & control-flow escape rejections
+    let bad_cases = [
+        // Pure function calling println
+        "pure fn f(x: i64) -> i64 { println(x); return x; }\nfn main() -> void {}",
+        // Pure function mutating static struct field
+        "struct S { v: i64 }\nstatic mut G: S = S { v: 1 };\npure fn f() -> i64 { G.v = 2; return 0; }\nfn main() -> void {}",
+        // Pure function taking &mut to static
+        "static mut G: i64 = 1;\npure fn f() -> i64 { let r = &mut G; *r = 2; return 0; }\nfn main() -> void {}",
+        // Pure function pushing to static list
+        "static mut L: [i64] = [1];\npure fn f() -> i64 { L.push(2); return 0; }\nfn main() -> void {}",
+        // `grad` trying to propagate `?`
+        "fn f() -> Result<i64, str> { let g = grad(w: 1.0) { let _x = fs_read(\"a\")?; return w; }; return Ok(1); }\nfn main() -> void {}",
+        // `with ... defer { break; }` inside a loop
+        "fn main() -> void { while true { with x = 1 defer { break; } { println(x); } } }",
+    ];
+    for src in bad_cases {
+        let c = Case::new(src);
+        let res = c.compile();
+        assert!(
+            !res.status.success(),
+            "expected compile error for:\n{}",
+            src
+        );
+    }
+}
+
+#[test]
+fn bare_return_from_main_emits_successful_c_return() {
+    let case = Case::new(
+        r#"
+fn main() -> void {
+    if true {
+        return;
+    }
+    println(42);
+}
+"#,
+    );
+    let output = case.compile_and_run();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn test_unified_import_py_std_and_local_file() {
+    let case = Case::new(
+        r#"
+import "local_add.vx";
+import py.math;
+import py.cmath;
+import std.ml;
+
+fn main() -> void {
+    println(local_add(20, 22));
+    println(py.math.sqrt(9.0));
+    println(py.cmath.sqrt(-1));
+    tensor t = [1.0, 2.0, 3.0];
+    println(tensor_sum(t));
+}
+"#,
+    );
+    fs::write(
+        case.root.join("local_add.vx"),
+        "pub fn local_add(a: i64, b: i64) -> i64 { return a + b; }\n",
+    )
+    .unwrap();
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("42\n"), "got: {s}");
+    assert!(s.contains("3\n"), "got: {s}");
+    assert!(s.contains("1j\n"), "got: {s}");
+    assert!(s.contains("6\n"), "got: {s}");
+}
+
+#[test]
+fn test_using_and_removed_keywords_are_rejected() {
+    for src in [
+        "using \"foo.vx\";\nfn main() -> void {}",
+        "fn main() -> void { seal x = 1; }",
+        "fn main() -> void { unless false { println(1); } }",
+        "fn main() -> void { until true { println(1); } }",
+        "fn main() -> void { retry 2 { println(1); } }",
+        "async fn foo() -> i64 { return 1; }\nfn main() -> void {}",
+    ] {
+        let out = Case::new(src).compile();
+        assert!(!out.status.success(), "should reject: {src}");
+    }
+}
+
+#[test]
+fn test_missing_std_import_reports_e0504() {
+    let out = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            "--check",
+            "--error-format=json",
+            Case::new("fn main() -> void { tensor t = [1.0, 2.0]; }")
+                .source
+                .to_str()
+                .unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("E0504"), "expected E0504, got: {err}");
+    assert!(err.contains("\"hint\":"), "expected hint, got: {err}");
+}
+
+#[test]
+fn test_foreign_typed_roundtrip_primitives_lists_and_structs() {
+    let case = Case::new(
+        r#"
+import std.foreign;
+
+struct Point { x: f64, y: f64 }
+
+fn main() -> void {
+    let nums: [i64] = [1, 2, 3, 4];
+    let p = Point { x: 3.0, y: 4.0 };
+
+    let total = capture python(arr: nums, pt: p) -> f64 {
+        import math
+        vx_return(math.hypot(pt["x"], pt["y"]) + sum(arr))
+    };
+    println(total.unwrap());
+
+    let doubled = capture js(arr: nums) -> [i64] {
+        vx_return(arr.map(v => v * 2));
+    };
+    let d = doubled.unwrap();
+    println(d[0] + d[3]);
+
+    let shifted = capture python(pt: p) -> Point {
+        vx_return({"x": pt["x"] + 10.0, "y": pt["y"] + 20.0})
+    };
+    let sp = shifted.unwrap();
+    println(sp.x + sp.y);
+}
+"#,
+    );
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "15\n10\n37\n");
+}
+
+#[test]
+fn test_foreign_blocks_in_parallel_for_and_par_map() {
+    let case = Case::new(
+        r#"
+import std.foreign;
+import std.ml;
+
+fn main() -> void {
+    let mut sum: i64 = 0;
+    parallel for i in 1..5 {
+        let r = capture python(x: i) -> i64 {
+            vx_return(x * x)
+        };
+        sum = sum + r.unwrap();
+    }
+    println(sum);
+
+    let mapped = par_map x in [2, 3, 4] {
+        let r = capture python(v: x) -> i64 {
+            vx_return(v * 10)
+        };
+        return r.unwrap();
+    };
+    println(mapped[0] + mapped[1] + mapped[2]);
+}
+"#,
+    );
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "30\n90\n");
+}
+
+#[test]
+fn test_foreign_security_env_isolation_timeout_and_allow_flag() {
+    // 1. Secret env var must NOT leak into foreign subprocess by default
+    let env_case = Case::new(
+        r#"
+import std.foreign;
+
+fn main() -> void {
+    let res = capture python -> str {
+        import os
+        vx_return(os.environ.get("VELOX_SECRET_TEST", "HIDDEN"))
+    };
+    println(res.unwrap());
+}
+"#,
+    );
+    let comp = env_case.compile();
+    assert!(comp.status.success(), "stderr: {}", stderr(&comp));
+    let run = Command::new(&env_case.executable)
+        .env("VELOX_SECRET_TEST", "TOP_SECRET_123")
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "stderr: {}", stderr(&run));
+    assert_eq!(stdout(&run), "HIDDEN\n");
+
+    // 2. Timeout kills runaway foreign block and returns Err
+    let timeout_case = Case::new(
+        r#"
+import std.foreign;
+
+fn main() -> void {
+    let res = capture python timeout 200 ms {
+        import time
+        time.sleep(5)
+        vx_return("done")
+    };
+    if res.is_err() {
+        println("TIMEOUT_OK");
+    } else {
+        println("UNEXPECTED_OK");
+    }
+}
+"#,
+    );
+    let tout = timeout_case.compile_and_run();
+    assert!(tout.status.success(), "stderr: {}", stderr(&tout));
+    assert_eq!(stdout(&tout), "TIMEOUT_OK\n");
+
+    // 3. --allow-foreign=python rejects sh {} with E0500
+    let allow_case = Case::new("import std.foreign;\nfn main() -> void { sh { echo hi } }");
+    let deny = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            "--check",
+            "--allow-foreign=python",
+            allow_case.source.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!deny.status.success());
+    assert!(stderr(&deny).contains("E0500"));
+}
+
+#[test]
+fn test_foreign_compiled_languages_rust_c_and_contextual_idents() {
+    let case = Case::new(
+        r#"
+import std.foreign;
+
+fn main() -> void {
+    // Common variable names remain valid identifiers
+    let c = 1;
+    let r = 2;
+    let go = 3;
+    let ts = 4;
+    println(c + r + go + ts);
+
+    // Real compiled C block
+    c {
+        printf("c_ok\n");
+    }
+
+    // Real compiled Rust block
+    rust {
+        println!("rust_ok");
+    }
+}
+"#,
+    );
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "10\nc_ok\nrust_ok\n");
+}
+
+#[test]
+fn test_protect_mode_strips_symbols_and_hides_strings() {
+    let case = Case::new(
+        r#"
+fn secret_compute(x: i64) -> i64 {
+    return x * 2;
+}
+
+fn main() -> void {
+    let msg: str = "VELOX_TOP_SECRET_MARKER_9876";
+    println(secret_compute(21));
+    println(msg);
+}
+"#,
+    );
+    let comp = Command::new(env!("CARGO_BIN_EXE_veloxc"))
+        .args([
+            case.source.to_str().unwrap(),
+            "-o",
+            case.executable.to_str().unwrap(),
+            "--protect",
+        ])
+        .output()
+        .unwrap();
+    assert!(comp.status.success(), "stderr: {}", stderr(&comp));
+
+    // Intermediate .c file must be removed by default
+    let cfile = format!("{}.c", case.executable.display());
+    assert!(
+        !std::path::Path::new(&cfile).exists(),
+        "expected intermediate .c file to be deleted: {cfile}"
+    );
+
+    // Binary must execute identically
+    let run = Command::new(&case.executable).output().unwrap();
+    assert!(run.status.success(), "stderr: {}", stderr(&run));
+    assert_eq!(stdout(&run), "42\nVELOX_TOP_SECRET_MARKER_9876\n");
+
+    // Raw binary bytes must not expose plaintext marker or function name
+    let bytes = fs::read(&case.executable).unwrap();
+    let needle_str = b"VELOX_TOP_SECRET_MARKER_9876";
+    let needle_fn = b"secret_compute";
+    assert!(
+        !bytes.windows(needle_str.len()).any(|w| w == needle_str),
+        "plaintext secret string found in protected binary"
+    );
+    assert!(
+        !bytes.windows(needle_fn.len()).any(|w| w == needle_fn),
+        "original function name found in protected binary"
+    );
+}
+
+#[test]
+fn test_fallback_expression_short_circuits_and_defaults() {
+    let case = Case::new(
+        r#"
+fn fail_step() -> Result<str, str> {
+    println("fail_step");
+    return Err("boom");
+}
+
+fn ok_step() -> Result<str, str> {
+    println("ok_step");
+    return Ok("from_ok");
+}
+
+fn skipped_step() -> Result<str, str> {
+    println("SHOULD_NOT_RUN");
+    return Ok("never");
+}
+
+fn main() -> void {
+    let a = fallback {
+        try => fail_step(),
+        try => ok_step(),
+        try => skipped_step(),
+        default => "fallback_default",
+    };
+    println(a);
+
+    let b = fallback {
+        try => fail_step(),
+        default => "used_default",
+    };
+    println(b);
+}
+"#,
+    );
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "fail_step\nok_step\nfrom_ok\nfail_step\nused_default\n"
+    );
+}
+
+#[test]
+fn test_budget_statement_executes_and_accepts_mem_mb() {
+    let case = Case::new(
+        r#"
+import std.async;
+
+fn main() -> void {
+    let mut done: i64 = 0;
+    budget(time: 500, mem_mb: 64) {
+        done = 42;
+    } else {
+        done = -1;
+    }
+    println(done);
+}
+"#,
+    );
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "42\n");
+}
+
+#[test]
+fn test_checkpoint_memo_disk_and_tensor_shape_annotations() {
+    let case = Case::new(
+        r#"
+import std.ml;
+
+memo_disk fn doubled(n: i64) -> i64 {
+    return n * 2;
+}
+
+fn shape_sum(x: tensor[3]) -> f64 {
+    return tensor_sum(x) * 2.0;
+}
+
+fn mat_sum(w: matrix[2, 2]) -> f64 {
+    return tensor_sum(w);
+}
+
+fn main() -> void {
+    let mut total: f64 = 0.0;
+    checkpoint "state.json" every 2 {
+        total = shape_sum([1.0, 2.0, 3.0]);
+    }
+    println(total);
+    println(mat_sum([1.0, 2.0, 3.0, 4.0]));
+    println(doubled(21));
+}
+"#,
+    );
+    let out = case.compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "12\n10\n42\n");
 }

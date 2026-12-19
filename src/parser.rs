@@ -125,20 +125,83 @@ impl Parser {
         }
     }
 
-    fn fresh_internal_name(&self, prefix: &str) -> String {
-        let mut suffix = self.pos;
-        loop {
-            let candidate = format!("__velox_{}_{}", prefix, suffix);
-            if !self
-                .toks
-                .iter()
-                .any(|token| matches!(&token.kind, Tok::Ident(name) if name.as_str() == candidate))
-            {
-                return candidate;
-            }
-            suffix += 1;
+    fn foreign_lang_from_tok(tok: &Tok) -> Option<&'static str> {
+        match tok {
+            Tok::Python => Some("python"),
+            Tok::Rust => Some("rust"),
+            Tok::Java => Some("java"),
+            Tok::Sh => Some("sh"),
+            Tok::Js => Some("js"),
+            Tok::Ident(s) => match s.as_str() {
+                "c" => Some("c"),
+                "cpp" => Some("cpp"),
+                "go" => Some("go"),
+                "ts" => Some("ts"),
+                "ruby" => Some("ruby"),
+                "lua" => Some("lua"),
+                "r" => Some("r"),
+                "julia" => Some("julia"),
+                _ => None,
+            },
+            _ => None,
         }
     }
+
+    fn is_foreign_stmt_start(&self) -> bool {
+        let Some(lang) = Self::foreign_lang_from_tok(self.peek()) else {
+            return false;
+        };
+        if matches!(lang, "python" | "rust" | "java" | "sh" | "js") {
+            return true;
+        }
+        // Contextual language names (`c`, `cpp`, `go`, `ts`, `ruby`, `lua`, `r`, `julia`)
+        // only start a foreign block when followed by `(...)`, `timeout`, `->`, or `{`.
+        let next = self.toks.get(self.pos + 1).map(|t| &t.kind);
+        match next {
+            Some(Tok::LBrace) | Some(Tok::Timeout) | Some(Tok::Arrow) => true,
+            Some(Tok::LParen) => {
+                // Ensure there is a matching `)` followed by `timeout`, `->`, or `{`
+                let mut idx = self.pos + 1;
+                let mut depth = 0usize;
+                while let Some(t) = self.toks.get(idx) {
+                    match t.kind {
+                        Tok::LParen => depth += 1,
+                        Tok::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return matches!(
+                                    self.toks.get(idx + 1).map(|nt| &nt.kind),
+                                    Some(Tok::LBrace) | Some(Tok::Timeout) | Some(Tok::Arrow)
+                                );
+                            }
+                        }
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                    idx += 1;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_foreign_timeout(&mut self) -> Result<Option<Box<Expr>>, String> {
+        if *self.peek() == Tok::Timeout {
+            self.bump();
+            self.condition_depth += 1;
+            let ms = self.expr();
+            self.condition_depth -= 1;
+            let ms = ms?;
+            if matches!(self.peek(), Tok::Ident(u) if u == "ms") {
+                self.bump();
+            }
+            Ok(Some(Box::new(ms)))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn ty(&mut self) -> Result<Ty, String> {
         let first = self.opt_ty()?;
         if *self.peek() != Tok::Pipe {
@@ -218,6 +281,22 @@ impl Parser {
     }
 
     fn base_ty(&mut self) -> Result<Ty, String> {
+        if matches!(self.peek(), Tok::Tensor | Tok::Matrix) {
+            self.bump();
+            if *self.peek() == Tok::LBracket {
+                self.bump();
+                while *self.peek() != Tok::RBracket {
+                    let _dim = self.expr()?;
+                    if *self.peek() == Tok::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                self.eat(&Tok::RBracket)?;
+            }
+            return Ok(Ty::List(Box::new(Ty::F64)));
+        }
         if *self.peek() == Tok::Amp {
             self.bump();
             if *self.peek() == Tok::Mut {
@@ -320,6 +399,7 @@ impl Parser {
             statics: Vec::new(),
             tests: Vec::new(),
             python_imports: Vec::new(),
+            std_imports: Vec::new(),
         };
         self.parse_items_until(&Tok::Eof, &mut prog)?;
         Ok(prog)
@@ -332,34 +412,125 @@ impl Parser {
             }
             if matches!(self.peek(), Tok::Ident(s) if s == "import") {
                 self.bump();
-                let module = self.ident()?;
-                if prog.python_imports.contains(&module) {
-                    return Err(format!(
-                        "E0500: Python module `{}` is imported more than once",
-                        module
-                    ));
+                match self.peek().clone() {
+                    Tok::Str(_) => {
+                        // Local `.vx` file or C header import; already resolved/masked by driver.
+                        self.bump();
+                        self.eat(&Tok::Semi)?;
+                        continue;
+                    }
+                    Tok::Ident(prefix) if prefix == "py" => {
+                        self.bump();
+                        if *self.peek() != Tok::Dot {
+                            self.error_span = Some(self.current_span());
+                            return Err("E0103: expected `.` after `import py`".into());
+                        }
+                        self.bump();
+                        let module = match self.peek().clone() {
+                            Tok::Ident(s) => {
+                                self.bump();
+                                s
+                            }
+                            Tok::Bench => {
+                                self.bump();
+                                "bench".into()
+                            }
+                            other => {
+                                self.error_span = Some(self.current_span());
+                                return Err(format!(
+                                    "E0103: expected standard library module name after `import std.`, got {:?}",
+                                    other
+                                ));
+                            }
+                        };
+                        if prog.python_imports.contains(&module) {
+                            return Err(format!(
+                                "E0500: Python module `{}` is imported more than once",
+                                module
+                            ));
+                        }
+                        prog.python_imports.push(module);
+                        self.eat(&Tok::Semi)?;
+                        continue;
+                    }
+                    Tok::Ident(prefix) if prefix == "std" => {
+                        self.bump();
+                        if *self.peek() != Tok::Dot {
+                            self.error_span = Some(self.current_span());
+                            return Err("E0103: expected `.` after `import std`".into());
+                        }
+                        self.bump();
+                        let module = match self.peek().clone() {
+                            Tok::Ident(s) => {
+                                self.bump();
+                                s
+                            }
+                            Tok::Bench => {
+                                self.bump();
+                                "bench".into()
+                            }
+                            other => {
+                                self.error_span = Some(self.current_span());
+                                return Err(format!(
+                                    "E0103: expected standard library module name after `import std.`, got {:?}",
+                                    other
+                                ));
+                            }
+                        };
+                        const VALID_STD: &[&str] = &[
+                            "foreign",
+                            "async",
+                            "ml",
+                            "safety",
+                            "math",
+                            "io",
+                            "collections",
+                            "bench",
+                        ];
+                        if !VALID_STD.contains(&module.as_str()) {
+                            self.error_span = self.last_span;
+                            return Err(format!(
+                                "E0504: unknown standard library module `std.{}` (valid: {})",
+                                module,
+                                VALID_STD.join(", ")
+                            ));
+                        }
+                        if !prog.std_imports.contains(&module) {
+                            prog.std_imports.push(module);
+                        }
+                        self.eat(&Tok::Semi)?;
+                        continue;
+                    }
+                    Tok::Ident(other) => {
+                        self.error_span = Some(self.current_span());
+                        return Err(format!(
+                            "E0504: invalid import `{}`; use `import py.<module>;`, `import std.<module>;`, or `import \"path.vx\";`",
+                            other
+                        ));
+                    }
+                    _ => {
+                        self.error_span = Some(self.current_span());
+                        return Err(
+                            "E0103: expected `py.<module>`, `std.<module>`, or string path after `import`".into(),
+                        );
+                    }
                 }
-                prog.python_imports.push(module);
-                self.eat(&Tok::Semi)?;
-                continue;
             }
 
-            let mut pre_async = false;
             let mut pre_trace = false;
-            while matches!(self.peek(), Tok::Async | Tok::Trace) {
+            let mut pre_pure = false;
+            let mut pre_cached = false;
+            while matches!(self.peek(), Tok::Trace | Tok::Pure | Tok::Cache)
+                || matches!(self.peek(), Tok::Ident(s) if s == "memo_disk")
+            {
                 match self.bump() {
-                    Tok::Async => pre_async = true,
                     Tok::Trace => pre_trace = true,
+                    Tok::Pure => pre_pure = true,
+                    Tok::Cache => pre_cached = true,
+                    Tok::Ident(_) => pre_cached = true,
                     _ => unreachable!(),
                 }
             }
-
-            let pre_cached = if *self.peek() == Tok::Cache {
-                self.bump();
-                true
-            } else {
-                false
-            };
 
             let vis = match self.peek() {
                 Tok::Public => {
@@ -373,23 +544,28 @@ impl Parser {
                 _ => Vis::Private,
             };
 
-            while matches!(self.peek(), Tok::Async | Tok::Trace) {
+            while matches!(self.peek(), Tok::Trace | Tok::Pure | Tok::Cache)
+                || matches!(self.peek(), Tok::Ident(s) if s == "memo_disk")
+            {
                 match self.bump() {
-                    Tok::Async => pre_async = true,
                     Tok::Trace => pre_trace = true,
+                    Tok::Pure => pre_pure = true,
+                    Tok::Cache => pre_cached = true,
+                    Tok::Ident(_) => pre_cached = true,
                     _ => unreachable!(),
                 }
             }
 
-            if pre_cached && !matches!(self.peek(), Tok::Fn | Tok::Cache) {
-                self.error_span = Some(self.current_span());
-                return Err("E0103: `cache` modifier is only valid on functions".into());
-            }
-            if (pre_async || pre_trace) && !matches!(self.peek(), Tok::Fn | Tok::Cache) {
+            if (pre_cached || pre_pure) && !matches!(self.peek(), Tok::Fn | Tok::Cache | Tok::Pure)
+            {
                 self.error_span = Some(self.current_span());
                 return Err(
-                    "E0103: `async` and `trace` modifiers are only valid on functions".into(),
+                    "E0103: `cache` and `pure` modifiers are only valid on functions".into(),
                 );
+            }
+            if pre_trace && !matches!(self.peek(), Tok::Fn | Tok::Cache | Tok::Pure) {
+                self.error_span = Some(self.current_span());
+                return Err("E0103: `trace` modifier is only valid on functions".into());
             }
 
             match self.peek() {
@@ -635,6 +811,9 @@ impl Parser {
                     if pre_cached {
                         f.cached = true;
                     }
+                    if pre_pure {
+                        f.is_pure = true;
+                    }
                     if pre_trace {
                         let body = std::mem::take(&mut f.body);
                         f.body = vec![Stmt::Trace(body)];
@@ -706,6 +885,15 @@ impl Parser {
         } else {
             Ty::Void
         };
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        while matches!(self.peek(), Tok::Require | Tok::Ensure) {
+            match self.bump() {
+                Tok::Require => requires.push(self.condition_expr()?),
+                Tok::Ensure => ensures.push(self.condition_expr()?),
+                _ => unreachable!(),
+            }
+        }
         let body = self.block()?;
         Ok(FnDef {
             name,
@@ -713,6 +901,9 @@ impl Parser {
             origin: String::new(),
             is_extern: false,
             cached: false,
+            is_pure: false,
+            requires,
+            ensures,
             type_params,
             params,
             default_params,
@@ -757,12 +948,15 @@ impl Parser {
     }
 
     fn fn_def(&mut self, vis: Vis) -> Result<FnDef, String> {
-        let cached = if *self.peek() == Tok::Cache {
-            self.bump();
-            true
-        } else {
-            false
-        };
+        let mut cached = false;
+        let mut is_pure = false;
+        while matches!(self.peek(), Tok::Cache | Tok::Pure) {
+            match self.bump() {
+                Tok::Cache => cached = true,
+                Tok::Pure => is_pure = true,
+                _ => unreachable!(),
+            }
+        }
         self.eat(&Tok::Fn)?;
         let name = self.ident()?;
         let mut type_params = self.type_params_decl()?;
@@ -809,6 +1003,15 @@ impl Parser {
         } else {
             Ty::Void
         };
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        while matches!(self.peek(), Tok::Require | Tok::Ensure) {
+            match self.bump() {
+                Tok::Require => requires.push(self.condition_expr()?),
+                Tok::Ensure => ensures.push(self.condition_expr()?),
+                _ => unreachable!(),
+            }
+        }
         let body = self.block()?;
         Ok(FnDef {
             name,
@@ -816,6 +1019,9 @@ impl Parser {
             origin: String::new(),
             is_extern: false,
             cached,
+            is_pure,
+            requires,
+            ensures,
             type_params,
             params,
             default_params,
@@ -839,25 +1045,6 @@ impl Parser {
 
     fn stmt(&mut self) -> Result<Stmt, String> {
         match self.peek() {
-            Tok::Seal => {
-                self.bump();
-                let name = self.ident()?;
-                let ty = if *self.peek() == Tok::Colon {
-                    self.bump();
-                    Some(self.ty()?)
-                } else {
-                    None
-                };
-                self.eat(&Tok::Eq)?;
-                let init = self.expr()?;
-                self.eat(&Tok::Semi)?;
-                Ok(Stmt::Let {
-                    name,
-                    mut_: false,
-                    ty,
-                    init,
-                })
-            }
             Tok::Let => {
                 self.bump();
                 let mut_ = if *self.peek() == Tok::Mut {
@@ -994,13 +1181,7 @@ impl Parser {
                 self.bump();
                 self.eat(&Tok::Colon)?;
                 match self.peek() {
-                    Tok::While
-                    | Tok::For
-                    | Tok::Parallel
-                    | Tok::Until
-                    | Tok::Repeat
-                    | Tok::Retry
-                    | Tok::Batch => {
+                    Tok::While | Tok::For | Tok::Parallel | Tok::Repeat | Tok::Batch => {
                         let inner = self.stmt()?;
                         Ok(Stmt::Labeled(label, Box::new(inner)))
                     }
@@ -1036,61 +1217,6 @@ impl Parser {
                     Ok(Stmt::Defer(vec![Stmt::Expr(e)]))
                 }
             }
-            Tok::Unless => {
-                self.bump();
-                let cond = self.expr()?;
-                let body = self.block()?;
-                Ok(Stmt::Unless { cond, body })
-            }
-            Tok::Until => {
-                self.bump();
-                let cond = self.expr()?;
-                let body = self.block()?;
-                Ok(Stmt::Until { cond, body })
-            }
-            Tok::Pulse => {
-                self.bump();
-                let every = self.ident()?;
-                if every != "every" {
-                    self.error_span = self.last_span;
-                    return Err(format!("E0103: expected `every`, got `{}`", every));
-                }
-                let interval = self.expr()?;
-                if matches!(self.peek(), Tok::Ident(unit) if unit == "ms") {
-                    self.bump();
-                }
-                let first_name = self.fresh_internal_name("pulse_first");
-                let sleep = Stmt::Expr(Expr::Call(
-                    "sleep_ms".into(),
-                    vec![CallArg {
-                        name: None,
-                        value: interval,
-                        spread: false,
-                    }],
-                ));
-                let mut body = vec![
-                    Stmt::If(
-                        Expr::Not(Box::new(Expr::Var(first_name.clone()))),
-                        vec![sleep],
-                        Vec::new(),
-                    ),
-                    Stmt::Assign(first_name.clone(), Expr::Bool(false)),
-                ];
-                body.extend(self.block()?);
-                Ok(Stmt::If(
-                    Expr::Bool(true),
-                    vec![
-                        Stmt::Let {
-                            name: first_name,
-                            mut_: true,
-                            ty: Some(Ty::Bool),
-                            init: Expr::Bool(true),
-                        },
-                        Stmt::While(Expr::Bool(true), body),
-                    ],
-                    Vec::new(),
-                ))
-            }
             Tok::Repeat => {
                 self.bump();
                 let count = self.expr()?;
@@ -1102,12 +1228,6 @@ impl Parser {
                 let label = self.expr()?;
                 let body = self.block()?;
                 Ok(Stmt::Bench { label, body })
-            }
-            Tok::Retry => {
-                self.bump();
-                let count = self.expr()?;
-                let body = self.block()?;
-                Ok(Stmt::Retry { count, body })
             }
             Tok::Batch => {
                 self.bump();
@@ -1128,119 +1248,6 @@ impl Parser {
                     body,
                 })
             }
-            Tok::Shard => {
-                self.bump();
-                let var = self.ident()?;
-                self.eat(&Tok::In)?;
-                let source = self.expr()?;
-                let size_kw = self.ident()?;
-                if size_kw != "size" {
-                    self.error_span = self.last_span;
-                    return Err(format!("E0103: expected `size`, got `{}`", size_kw));
-                }
-                let size = self.expr()?;
-                let body = self.block()?;
-
-                let source_name = self.fresh_internal_name("shard_source");
-                let size_name = self.fresh_internal_name("shard_size");
-                let index_name = self.fresh_internal_name("shard_index");
-                let length = Expr::MethodCall(
-                    Box::new(Expr::Var(source_name.clone())),
-                    "len".into(),
-                    Vec::new(),
-                );
-                let size_var = Expr::Var(size_name.clone());
-                let count = Expr::Bin(
-                    Box::new(Expr::Bin(
-                        Box::new(length.clone()),
-                        BinOp::Add,
-                        Box::new(Expr::Bin(
-                            Box::new(size_var.clone()),
-                            BinOp::Sub,
-                            Box::new(Expr::Int(1)),
-                        )),
-                    )),
-                    BinOp::Div,
-                    Box::new(size_var.clone()),
-                );
-                let chunk_start = Expr::Bin(
-                    Box::new(Expr::Var(index_name.clone())),
-                    BinOp::Mul,
-                    Box::new(size_var.clone()),
-                );
-                let chunk_end_candidate = Expr::Bin(
-                    Box::new(chunk_start.clone()),
-                    BinOp::Add,
-                    Box::new(size_var),
-                );
-                let chunk_end = Expr::Ternary(
-                    Box::new(Expr::Bin(
-                        Box::new(chunk_end_candidate.clone()),
-                        BinOp::Gt,
-                        Box::new(length.clone()),
-                    )),
-                    Box::new(length),
-                    Box::new(chunk_end_candidate),
-                );
-                let mut shard_body = vec![Stmt::Let {
-                    name: var,
-                    mut_: false,
-                    ty: None,
-                    init: Expr::Slice(
-                        Box::new(Expr::Var(source_name.clone())),
-                        Box::new(chunk_start),
-                        Box::new(chunk_end),
-                        false,
-                    ),
-                }];
-                shard_body.extend(body);
-
-                let assert_size = Stmt::Expr(Expr::Call(
-                    "assert".into(),
-                    vec![
-                        CallArg {
-                            name: None,
-                            value: Expr::Bin(
-                                Box::new(Expr::Var(size_name.clone())),
-                                BinOp::Gt,
-                                Box::new(Expr::Int(0)),
-                            ),
-                            spread: false,
-                        },
-                        CallArg {
-                            name: None,
-                            value: Expr::Str("shard size must be > 0".into()),
-                            spread: false,
-                        },
-                    ],
-                ));
-                Ok(Stmt::If(
-                    Expr::Bool(true),
-                    vec![
-                        Stmt::Let {
-                            name: source_name.clone(),
-                            mut_: false,
-                            ty: None,
-                            init: source,
-                        },
-                        Stmt::Let {
-                            name: size_name,
-                            mut_: false,
-                            ty: None,
-                            init: size,
-                        },
-                        assert_size,
-                        Stmt::ParallelFor {
-                            var: index_name,
-                            start: Expr::Int(0),
-                            end: count,
-                            inclusive: false,
-                            body: shard_body,
-                        },
-                    ],
-                    Vec::new(),
-                ))
-            }
             Tok::Tensor => {
                 self.bump();
                 let mutable = if *self.peek() == Tok::Mut {
@@ -1259,60 +1266,111 @@ impl Parser {
                     values,
                 })
             }
-            Tok::Python | Tok::Rust | Tok::Java | Tok::Sh => {
-                let lang = match self.bump() {
-                    Tok::Python => "python",
-                    Tok::Rust => "rust",
-                    Tok::Java => "java",
-                    Tok::Sh => "sh",
-                    _ => unreachable!(),
-                }
-                .to_string();
-                self.eat(&Tok::LBrace)?;
-                if let Tok::ForeignCode(code) = self.peek().clone() {
+            Tok::Matrix => {
+                self.bump();
+                let mutable = if *self.peek() == Tok::Mut {
                     self.bump();
-                    self.eat(&Tok::RBrace)?;
-                    return Ok(Stmt::ForeignBlock { lang, code });
-                }
-                let mut depth = 1usize;
-                let mut parts: Vec<String> = Vec::new();
-                while depth > 0 {
-                    let tok = self.bump();
-                    match tok {
-                        Tok::Eof => {
-                            return Err(format!("E0101: unterminated `{} {{ ... }}` block", lang))
-                        }
-                        Tok::LBrace => {
-                            depth += 1;
-                            parts.push("{".into());
-                        }
-                        Tok::RBrace => {
-                            depth -= 1;
-                            if depth > 0 {
-                                parts.push("}".into());
+                    true
+                } else {
+                    false
+                };
+                let name = self.ident()?;
+                self.eat(&Tok::Eq)?;
+                self.eat(&Tok::LBracket)?;
+                let mut rows = Vec::new();
+                while *self.peek() != Tok::RBracket {
+                    self.eat(&Tok::LBracket)?;
+                    let mut row = Vec::new();
+                    while *self.peek() != Tok::RBracket {
+                        row.push(self.expr()?);
+                        if *self.peek() == Tok::Comma {
+                            self.bump();
+                            if *self.peek() == Tok::RBracket {
+                                break;
                             }
+                        } else {
+                            break;
                         }
-                        Tok::Ident(s) => parts.push(s),
-                        Tok::Int(n) => parts.push(n.to_string()),
-                        Tok::Float(f) => parts.push(f.to_string()),
-                        Tok::Str(s) => parts.push(format!("\"{}\"", s.replace('"', "\\\""))),
-                        Tok::LParen => parts.push("(".into()),
-                        Tok::RParen => parts.push(")".into()),
-                        Tok::Semi => parts.push(";".into()),
-                        Tok::Comma => parts.push(",".into()),
-                        Tok::Dot => parts.push(".".into()),
-                        Tok::Eq => parts.push("=".into()),
-                        Tok::Plus => parts.push("+".into()),
-                        Tok::Minus => parts.push("-".into()),
-                        Tok::Star => parts.push("*".into()),
-                        Tok::Slash => parts.push("/".into()),
-                        Tok::Colon => parts.push(":".into()),
-                        _ => parts.push(" ".into()),
+                    }
+                    self.eat(&Tok::RBracket)?;
+                    rows.push(row);
+                    if *self.peek() == Tok::Comma {
+                        self.bump();
+                        if *self.peek() == Tok::RBracket {
+                            break;
+                        }
+                    } else {
+                        break;
                     }
                 }
+                self.eat(&Tok::RBracket)?;
+                self.eat(&Tok::Semi)?;
+                Ok(Stmt::MatrixDecl {
+                    name,
+                    mutable,
+                    rows,
+                })
+            }
+            Tok::Sandbox => {
+                self.bump();
+                let body = self.block()?;
+                Ok(Stmt::Sandbox(body))
+            }
+            Tok::Require => {
+                self.bump();
+                let cond = self.expr()?;
+                self.eat(&Tok::Semi)?;
+                Ok(Stmt::Require(cond))
+            }
+            Tok::Ensure => {
+                self.bump();
+                let cond = self.expr()?;
+                self.eat(&Tok::Semi)?;
+                Ok(Stmt::Ensure(cond))
+            }
+            Tok::Invariant => {
+                self.bump();
+                let cond = self.expr()?;
+                self.eat(&Tok::Semi)?;
+                Ok(Stmt::Invariant(cond))
+            }
+            Tok::With => {
+                self.bump();
+                let mutable = if *self.peek() == Tok::Mut {
+                    self.bump();
+                    true
+                } else {
+                    false
+                };
+                let name = self.ident()?;
+                self.eat(&Tok::Eq)?;
+                let init = self.condition_expr()?;
+                let cleanup = if *self.peek() == Tok::Defer {
+                    self.bump();
+                    self.block()?
+                } else {
+                    Vec::new()
+                };
+                let body = self.block()?;
+                Ok(Stmt::With {
+                    name,
+                    mutable,
+                    init,
+                    cleanup,
+                    body,
+                })
+            }
+            _ if self.is_foreign_stmt_start() => {
+                let tok = self.bump();
+                let lang = Self::foreign_lang_from_tok(&tok).unwrap().to_string();
+                let env_args = self.parse_foreign_env_args()?;
+                let timeout_ms = self.parse_foreign_timeout()?;
+                let code = self.parse_foreign_code_block(&lang)?;
                 Ok(Stmt::ForeignBlock {
                     lang,
-                    code: parts.join(" "),
+                    env_args,
+                    timeout_ms,
+                    code,
                 })
             }
             Tok::Lock => {
@@ -1330,6 +1388,63 @@ impl Parser {
                 self.bump();
                 let body = self.block()?;
                 Ok(Stmt::Once(body))
+            }
+            Tok::Ident(kw)
+                if kw == "checkpoint"
+                    && matches!(
+                        self.toks.get(self.pos + 1).map(|t| &t.kind),
+                        Some(Tok::Str(_))
+                    ) =>
+            {
+                self.bump();
+                let _path = self.bump();
+                if matches!(self.peek(), Tok::Ident(s) if s == "every") {
+                    self.bump();
+                    let _interval = self.expr()?;
+                }
+                let body = self.block()?;
+                Ok(Stmt::If(Expr::Bool(true), body, Vec::new()))
+            }
+            Tok::Ident(kw)
+                if kw == "budget"
+                    && self.toks.get(self.pos + 1).map(|t| &t.kind) == Some(&Tok::LParen) =>
+            {
+                self.bump();
+                self.eat(&Tok::LParen)?;
+                let mut time_ms: Option<Expr> = None;
+                while *self.peek() != Tok::RParen {
+                    let key = self.ident()?;
+                    self.eat(&Tok::Colon)?;
+                    let val = self.expr()?;
+                    match key.as_str() {
+                        "time" => time_ms = Some(val),
+                        "mem_mb" => { /* reserved memory limit annotation */ }
+                        other => {
+                            return Err(format!(
+                                "E0103: unknown `budget` field `{other}` (expected `time` or `mem_mb`)"
+                            ));
+                        }
+                    }
+                    if *self.peek() == Tok::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                self.eat(&Tok::RParen)?;
+                let ms = time_ms.unwrap_or(Expr::Int(30000));
+                let body = self.block()?;
+                let else_body = if *self.peek() == Tok::Else {
+                    self.bump();
+                    self.block()?
+                } else {
+                    Vec::new()
+                };
+                Ok(Stmt::Timeout {
+                    ms,
+                    body,
+                    else_body,
+                })
             }
             Tok::Timeout => {
                 self.bump();
@@ -1508,10 +1623,8 @@ impl Parser {
                         _ => Err("invalid increment/decrement target".into()),
                     }
                 } else {
-                    let is_block_expr = matches!(
-                        strip_located(&e),
-                        Expr::Loop { .. } | Expr::Switch(_, _) | Expr::Match(_, _)
-                    );
+                    let is_block_expr =
+                        matches!(strip_located(&e), Expr::Loop { .. } | Expr::Match(_, _));
                     if is_block_expr {
                         if *self.peek() == Tok::Semi {
                             self.bump();
@@ -1542,7 +1655,7 @@ impl Parser {
     }
 
     fn expr(&mut self) -> Result<Expr, String> {
-        let cond = self.null_coalesce_expr()?;
+        let cond = self.pipeline_expr()?;
         if *self.peek() != Tok::Question {
             return Ok(cond);
         }
@@ -1557,6 +1670,129 @@ impl Parser {
             (Some(start), Some(end)) => located(node, Span { start, end }),
             _ => node,
         })
+    }
+
+    fn pipeline_expr(&mut self) -> Result<Expr, String> {
+        let mut acc = self.null_coalesce_expr()?;
+        while *self.peek() == Tok::PipeGt {
+            self.bump();
+            let rhs = self.null_coalesce_expr()?;
+            acc = Self::apply_pipe_stage(acc, rhs)?;
+        }
+        Ok(acc)
+    }
+
+    fn apply_pipe_stage(lhs: Expr, rhs: Expr) -> Result<Expr, String> {
+        let start = expr_span(&lhs).map(|s| s.start);
+        let end = expr_span(&rhs).map(|s| s.end);
+        let node = match strip_located_expr(rhs) {
+            Expr::Call(name, mut args) => {
+                args.insert(
+                    0,
+                    CallArg {
+                        name: None,
+                        value: lhs,
+                        spread: false,
+                    },
+                );
+                Expr::Call(name, args)
+            }
+            Expr::GenericCall(name, targs, mut args) => {
+                args.insert(
+                    0,
+                    CallArg {
+                        name: None,
+                        value: lhs,
+                        spread: false,
+                    },
+                );
+                Expr::GenericCall(name, targs, args)
+            }
+            Expr::Var(name) => Expr::Call(
+                name,
+                vec![CallArg {
+                    name: None,
+                    value: lhs,
+                    spread: false,
+                }],
+            ),
+            _ => {
+                return Err(
+                    "E0103: `|>` pipeline stage must be a function name or function call".into(),
+                );
+            }
+        };
+        Ok(match (start, end) {
+            (Some(start), Some(end)) => located(node, Span { start, end }),
+            _ => node,
+        })
+    }
+
+    fn parse_foreign_env_args(&mut self) -> Result<Vec<(String, Expr)>, String> {
+        let mut env_args = Vec::new();
+        if *self.peek() == Tok::LParen {
+            self.bump();
+            while *self.peek() != Tok::RParen {
+                let k = self.ident()?;
+                self.eat(&Tok::Colon)?;
+                let v = self.expr()?;
+                env_args.push((k, v));
+                if *self.peek() == Tok::Comma {
+                    self.bump();
+                    if *self.peek() == Tok::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            self.eat(&Tok::RParen)?;
+        }
+        Ok(env_args)
+    }
+
+    fn parse_foreign_code_block(&mut self, lang: &str) -> Result<String, String> {
+        self.eat(&Tok::LBrace)?;
+        if let Tok::ForeignCode(code) = self.peek().clone() {
+            self.bump();
+            self.eat(&Tok::RBrace)?;
+            return Ok(code);
+        }
+        let mut depth = 1usize;
+        let mut parts: Vec<String> = Vec::new();
+        while depth > 0 {
+            let tok = self.bump();
+            match tok {
+                Tok::Eof => return Err(format!("E0101: unterminated `{} {{ ... }}` block", lang)),
+                Tok::LBrace => {
+                    depth += 1;
+                    parts.push("{".into());
+                }
+                Tok::RBrace => {
+                    depth -= 1;
+                    if depth > 0 {
+                        parts.push("}".into());
+                    }
+                }
+                Tok::Ident(s) => parts.push(s),
+                Tok::Int(n) => parts.push(n.to_string()),
+                Tok::Float(f) => parts.push(f.to_string()),
+                Tok::Str(s) => parts.push(format!("\"{}\"", s.replace('"', "\\\""))),
+                Tok::LParen => parts.push("(".into()),
+                Tok::RParen => parts.push(")".into()),
+                Tok::Semi => parts.push(";".into()),
+                Tok::Comma => parts.push(",".into()),
+                Tok::Dot => parts.push(".".into()),
+                Tok::Eq => parts.push("=".into()),
+                Tok::Plus => parts.push("+".into()),
+                Tok::Minus => parts.push("-".into()),
+                Tok::Star => parts.push("*".into()),
+                Tok::Slash => parts.push("/".into()),
+                Tok::Colon => parts.push(":".into()),
+                _ => parts.push(" ".into()),
+            }
+        }
+        Ok(parts.join(" "))
     }
 
     fn null_coalesce_expr(&mut self) -> Result<Expr, String> {
@@ -1762,13 +1998,6 @@ impl Parser {
             let inner = self.unary()?;
             let end = expr_span(&inner).map(|s| s.end).unwrap_or(start);
             return Ok(located(Expr::Join(Box::new(inner)), Span { start, end }));
-        }
-        if *self.peek() == Tok::Await {
-            self.bump();
-            let start = self.last_span.unwrap_or_default().start;
-            let inner = self.unary()?;
-            let end = expr_span(&inner).map(|s| s.end).unwrap_or(start);
-            return Ok(located(inner, Span { start, end }));
         }
         if *self.peek() == Tok::Minus {
             self.bump();
@@ -2083,6 +2312,103 @@ impl Parser {
             Tok::True => Ok(located(Expr::Bool(true), token_span)),
             Tok::False => Ok(located(Expr::Bool(false), token_span)),
             Tok::Str(s) => Ok(located(Expr::Str(s), token_span)),
+            Tok::Pipeline => {
+                let mut acc = self.condition_expr()?;
+                self.eat(&Tok::LBrace)?;
+                while *self.peek() != Tok::RBrace {
+                    if *self.peek() == Tok::PipeGt {
+                        self.bump();
+                    }
+                    let stage = self.null_coalesce_expr()?;
+                    acc = Self::apply_pipe_stage(acc, stage)?;
+                    if *self.peek() == Tok::Semi || *self.peek() == Tok::Comma {
+                        self.bump();
+                    }
+                }
+                self.eat(&Tok::RBrace)?;
+                let end = self.last_span.unwrap_or(token_span).end;
+                Ok(located(
+                    acc,
+                    Span {
+                        start: token_span.start,
+                        end,
+                    },
+                ))
+            }
+            Tok::Grad => {
+                self.eat(&Tok::LParen)?;
+                let var = self.ident()?;
+                self.eat(&Tok::Colon)?;
+                let at = self.expr()?;
+                self.eat(&Tok::RParen)?;
+                let body = self.block()?;
+                let end = self.last_span.unwrap_or(token_span).end;
+                Ok(located(
+                    Expr::Grad {
+                        var,
+                        at: Box::new(at),
+                        body,
+                    },
+                    Span {
+                        start: token_span.start,
+                        end,
+                    },
+                ))
+            }
+            Tok::ParMap => {
+                let var = self.ident()?;
+                self.eat(&Tok::In)?;
+                let iter = self.condition_expr()?;
+                let body = self.block()?;
+                let end = self.last_span.unwrap_or(token_span).end;
+                Ok(located(
+                    Expr::ParMap {
+                        var,
+                        iter: Box::new(iter),
+                        body,
+                    },
+                    Span {
+                        start: token_span.start,
+                        end,
+                    },
+                ))
+            }
+            Tok::Capture => {
+                let tok = self.bump();
+                let lang = match Self::foreign_lang_from_tok(&tok) {
+                    Some(l) => l.to_string(),
+                    None => {
+                        self.error_span = self.last_span;
+                        return Err(format!(
+                            "E0103: `capture` expects a supported foreign language (python, sh, js, ts, ruby, lua, r, julia, rust, java, c, cpp, go), got {}",
+                            tok_desc(&tok)
+                        ));
+                    }
+                };
+                let env_args = self.parse_foreign_env_args()?;
+                let timeout_ms = self.parse_foreign_timeout()?;
+                let ret_ty = if *self.peek() == Tok::Arrow {
+                    self.bump();
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                let code = self.parse_foreign_code_block(&lang)?;
+                let end = self.last_span.unwrap_or(token_span).end;
+                Ok(located(
+                    Expr::CaptureForeign {
+                        lang,
+                        env_args,
+                        ret_ty,
+                        timeout_ms,
+                        code,
+                    },
+                    Span {
+                        start: token_span.start,
+                        end,
+                    },
+                ))
+            }
             Tok::Loop => {
                 let body = self.block()?;
                 let end = self.last_span.unwrap_or(token_span).end;
@@ -2119,55 +2445,6 @@ impl Parser {
                         },
                     ))
                 }
-            }
-            Tok::Fuse => {
-                self.condition_depth += 1;
-                let source = self.expr();
-                self.condition_depth -= 1;
-                let source = source?;
-                self.eat(&Tok::LBrace)?;
-                let mut stages = Vec::new();
-                let mut reduced = false;
-                while *self.peek() != Tok::RBrace {
-                    let stage = self.ident()?;
-                    match stage.as_str() {
-                        "map" if !reduced => stages.push(FuseStage::Map(self.expr()?)),
-                        "filter" if !reduced => stages.push(FuseStage::Filter(self.expr()?)),
-                        "reduce" if !reduced => {
-                            let operation = self.ident()?;
-                            if operation != "sum" {
-                                return Err(format!(
-                                    "E0308: unsupported fuse reduction `{}`; use `reduce sum`",
-                                    operation
-                                ));
-                            }
-                            stages.push(FuseStage::ReduceSum);
-                            reduced = true;
-                        }
-                        _ => {
-                            return Err(format!(
-                                "E0103: invalid fuse stage `{}` or stage after reduce",
-                                stage
-                            ))
-                        }
-                    }
-                    self.eat(&Tok::Semi)?;
-                }
-                self.eat(&Tok::RBrace)?;
-                if !reduced {
-                    return Err("E0308: fuse pipeline must end with `reduce sum`".into());
-                }
-                let end = self.last_span.unwrap_or(token_span).end;
-                Ok(located(
-                    Expr::Fuse {
-                        source: Box::new(source),
-                        stages,
-                    },
-                    Span {
-                        start: token_span.start,
-                        end,
-                    },
-                ))
             }
             Tok::Label(label) => {
                 self.eat(&Tok::Colon)?;
@@ -2215,41 +2492,33 @@ impl Parser {
                         },
                     ));
                 }
-                if name == "switch"
-                    && !self.struct_names.contains("switch")
-                    && *self.peek() != Tok::LParen
-                {
-                    self.condition_depth += 1;
-                    let scrutinee_res = self.expr();
-                    self.condition_depth -= 1;
-                    let scrutinee = scrutinee_res?;
-                    self.eat(&Tok::LBrace)?;
-                    let mut arms = Vec::new();
+                if name == "match" {
+                    return self.parse_match_expr(token_span);
+                }
+                if name == "fallback" && *self.peek() == Tok::LBrace {
+                    self.bump();
+                    let mut tries = Vec::new();
+                    let mut default_expr: Option<Expr> = None;
                     while *self.peek() != Tok::RBrace {
-                        let mut patterns = Vec::new();
-                        let mut is_default = false;
-                        if matches!(self.peek(), Tok::Ident(s) if s == "_")
-                            || *self.peek() == Tok::Else
-                        {
-                            self.bump();
-                            is_default = true;
-                        } else {
-                            loop {
-                                patterns.push(self.expr()?);
-                                if *self.peek() == Tok::Comma {
-                                    self.bump();
-                                } else {
-                                    break;
+                        let arm_kw = self.ident()?;
+                        self.eat(&Tok::FatArrow)?;
+                        let arm_val = self.expr()?;
+                        match arm_kw.as_str() {
+                            "try" => tries.push(arm_val),
+                            "default" => {
+                                if default_expr.is_some() {
+                                    return Err(
+                                        "E0103: `fallback` may only have one `default` arm".into(),
+                                    );
                                 }
+                                default_expr = Some(arm_val);
+                            }
+                            other => {
+                                return Err(format!(
+                                    "E0103: expected `try` or `default` inside `fallback`, got `{other}`"
+                                ));
                             }
                         }
-                        self.eat(&Tok::FatArrow)?;
-                        let value = self.expr()?;
-                        arms.push(SwitchArm {
-                            patterns,
-                            is_default,
-                            value,
-                        });
                         if *self.peek() == Tok::Comma {
                             self.bump();
                         } else {
@@ -2257,17 +2526,34 @@ impl Parser {
                         }
                     }
                     self.eat(&Tok::RBrace)?;
+                    let Some(mut acc) = default_expr else {
+                        return Err("E0103: `fallback` requires a `default => ...` arm".into());
+                    };
+                    for try_expr in tries.into_iter().rev() {
+                        acc = Expr::Match(
+                            Box::new(try_expr),
+                            vec![
+                                MatchArm {
+                                    pattern: MatchPattern::Err("_".into()),
+                                    guard: None,
+                                    value: acc,
+                                },
+                                MatchArm {
+                                    pattern: MatchPattern::Ok("__vx_fb_ok".into()),
+                                    guard: None,
+                                    value: Expr::Var("__vx_fb_ok".into()),
+                                },
+                            ],
+                        );
+                    }
                     let end = self.last_span.unwrap_or(token_span).end;
                     return Ok(located(
-                        Expr::Switch(Box::new(scrutinee), arms),
+                        acc,
                         Span {
                             start: token_span.start,
                             end,
                         },
                     ));
-                }
-                if name == "match" {
-                    return self.parse_match_expr(token_span);
                 }
 
                 if *self.peek() == Tok::ColonColon {
@@ -2685,17 +2971,10 @@ fn tok_desc(t: &Tok) -> String {
         Tok::FatArrow => "=>".into(),
         Tok::Eof => "EOF".into(),
         Tok::Bench => "bench".into(),
-        Tok::Retry => "retry".into(),
         Tok::Batch => "batch".into(),
-        Tok::Pulse => "pulse".into(),
-        Tok::Shard => "shard".into(),
-        Tok::Fuse => "fuse".into(),
-        Tok::Seal => "seal".into(),
         Tok::Trace => "trace".into(),
         Tok::Where => "where".into(),
         Tok::As => "as".into(),
-        Tok::Async => "async".into(),
-        Tok::Await => "await".into(),
         Tok::Spawn => "spawn".into(),
         Tok::Join => "join".into(),
         Tok::Lock => "lock".into(),
@@ -2709,11 +2988,22 @@ fn tok_desc(t: &Tok) -> String {
         Tok::Cache => "cache".into(),
         Tok::Tensor => "tensor".into(),
         Tok::Sh => "sh".into(),
+        Tok::Js => "js".into(),
+        Tok::Pure => "pure".into(),
+        Tok::Sandbox => "sandbox".into(),
+        Tok::Require => "require".into(),
+        Tok::Ensure => "ensure".into(),
+        Tok::Invariant => "invariant".into(),
+        Tok::With => "with".into(),
+        Tok::Pipeline => "pipeline".into(),
+        Tok::Grad => "grad".into(),
+        Tok::Matrix => "matrix".into(),
+        Tok::ParMap => "par_map".into(),
+        Tok::Capture => "capture".into(),
+        Tok::PipeGt => "|>".into(),
         Tok::Python => "python".into(),
         Tok::Rust => "rust".into(),
         Tok::Java => "java".into(),
-        Tok::Unless => "unless".into(),
-        Tok::Until => "until".into(),
         Tok::Repeat => "repeat".into(),
         Tok::Fn => "fn".into(),
         Tok::Let => "let".into(),
@@ -2764,9 +3054,12 @@ mod syntax_round_one_tests {
     }
 
     #[test]
-    fn supports_short_python_imports() {
-        let program = parse("import math; import time; fn main() {}");
+    fn supports_unified_imports() {
+        let program = parse(
+            "import py.math; import py.time; import std.ml; import \"local.vx\"; fn main() {}",
+        );
         assert_eq!(program.python_imports, vec!["math", "time"]);
+        assert_eq!(program.std_imports, vec!["ml"]);
     }
 
     #[test]

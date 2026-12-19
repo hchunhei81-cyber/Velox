@@ -3,6 +3,34 @@ use crate::lexer::Span;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Clone, Default)]
+pub struct SafetyPolicy {
+    pub deny_exec: bool,
+    pub deny_fs_write: bool,
+    pub safe_mode: bool,
+    pub allowed_foreign_langs: Option<HashSet<String>>,
+    pub foreign_inherit_env: bool,
+}
+
+impl SafetyPolicy {
+    pub fn safe() -> Self {
+        Self {
+            deny_exec: true,
+            deny_fs_write: true,
+            safe_mode: true,
+            allowed_foreign_langs: None,
+            foreign_inherit_env: false,
+        }
+    }
+
+    pub fn is_foreign_lang_allowed(&self, lang: &str) -> bool {
+        match &self.allowed_foreign_langs {
+            Some(allowed) => allowed.contains(lang),
+            None => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct FnInfo {
     param_names: Vec<String>,
@@ -11,6 +39,7 @@ struct FnInfo {
     ret: Ty,
     vis: Vis,
     origin: String,
+    is_pure: bool,
 }
 
 #[derive(Clone)]
@@ -261,10 +290,16 @@ pub struct Checker {
     instantiated_fn_names: RefCell<HashSet<String>>,
     instantiated_fn_infos: RefCell<HashMap<String, FnInfo>>,
     python_imports: HashSet<String>,
+    std_imports: HashSet<String>,
     error_span: Cell<Option<Span>>,
+    error_origin: RefCell<Option<String>>,
     loop_depth: Cell<usize>,
     loop_stack: RefCell<Vec<LoopFrame>>,
     in_defer: Cell<bool>,
+    in_timeout: Cell<bool>,
+    in_spawn: Cell<bool>,
+    in_pure: Cell<bool>,
+    policy: SafetyPolicy,
     parallel_depth: Cell<usize>,
     tx_depth: Cell<usize>,
     current_mod: RefCell<String>,
@@ -314,6 +349,7 @@ impl Checker {
                 ret: Ty::Void,
                 vis: Vis::Public,
                 origin: "<builtin>".into(),
+                is_pure: false,
             },
         );
         fns.insert(
@@ -325,23 +361,34 @@ impl Checker {
                 ret: Ty::Void,
                 vis: Vis::Public,
                 origin: "<builtin>".into(),
+                is_pure: false,
             },
         );
-        for (name, params, ret) in [
-            ("read_file", vec![Ty::Str], Ty::Str),
-            ("write_file", vec![Ty::Str, Ty::Str], Ty::Bool),
-            ("str_len", vec![Ty::Str], Ty::I64),
-            ("str_byte_at", vec![Ty::Str, Ty::I64], Ty::I64),
-            ("str_byte_at_fast", vec![Ty::Str, Ty::I64, Ty::I64], Ty::I64),
-            ("str_slice", vec![Ty::Str, Ty::I64, Ty::I64], Ty::Str),
-            ("str_concat", vec![Ty::Str, Ty::Str], Ty::Str),
-            ("str_eq", vec![Ty::Str, Ty::Str], Ty::Bool),
-            ("list_i64_new", vec![], Ty::I64),
-            ("list_i64_push", vec![Ty::I64, Ty::I64], Ty::Void),
-            ("list_i64_get", vec![Ty::I64, Ty::I64], Ty::I64),
-            ("list_i64_set", vec![Ty::I64, Ty::I64, Ty::I64], Ty::Void),
-            ("list_i64_len", vec![Ty::I64], Ty::I64),
-            ("sleep_ms", vec![Ty::I64], Ty::Void),
+        for (name, params, ret, is_pure) in [
+            ("read_file", vec![Ty::Str], Ty::Str, false),
+            ("write_file", vec![Ty::Str, Ty::Str], Ty::Bool, false),
+            ("str_len", vec![Ty::Str], Ty::I64, true),
+            ("str_byte_at", vec![Ty::Str, Ty::I64], Ty::I64, true),
+            (
+                "str_byte_at_fast",
+                vec![Ty::Str, Ty::I64, Ty::I64],
+                Ty::I64,
+                true,
+            ),
+            ("str_slice", vec![Ty::Str, Ty::I64, Ty::I64], Ty::Str, true),
+            ("str_concat", vec![Ty::Str, Ty::Str], Ty::Str, true),
+            ("str_eq", vec![Ty::Str, Ty::Str], Ty::Bool, true),
+            ("list_i64_new", vec![], Ty::I64, true),
+            ("list_i64_push", vec![Ty::I64, Ty::I64], Ty::Void, true),
+            ("list_i64_get", vec![Ty::I64, Ty::I64], Ty::I64, true),
+            (
+                "list_i64_set",
+                vec![Ty::I64, Ty::I64, Ty::I64],
+                Ty::Void,
+                true,
+            ),
+            ("list_i64_len", vec![Ty::I64], Ty::I64, true),
+            ("sleep_ms", vec![Ty::I64], Ty::Void, false),
         ] {
             let param_names = (0..params.len()).map(|i| format!("a{}", i)).collect();
             let has_default = vec![false; params.len()];
@@ -354,6 +401,7 @@ impl Checker {
                     ret,
                     vis: Vis::Public,
                     origin: "<builtin>".into(),
+                    is_pure,
                 },
             );
         }
@@ -373,15 +421,26 @@ impl Checker {
             instantiated_fn_names: RefCell::new(HashSet::new()),
             instantiated_fn_infos: RefCell::new(HashMap::new()),
             python_imports: HashSet::new(),
+            std_imports: HashSet::new(),
             error_span: Cell::new(None),
+            error_origin: RefCell::new(None),
             loop_depth: Cell::new(0),
             loop_stack: RefCell::new(Vec::new()),
             in_defer: Cell::new(false),
+            in_timeout: Cell::new(false),
+            in_spawn: Cell::new(false),
+            in_pure: Cell::new(false),
+            policy: SafetyPolicy::default(),
             parallel_depth: Cell::new(0),
             tx_depth: Cell::new(0),
             current_mod: RefCell::new(String::new()),
             spawn_ret_stack: RefCell::new(Vec::new()),
         }
+    }
+
+    pub fn with_policy(mut self, policy: SafetyPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     fn is_mod_accessible(
@@ -422,10 +481,8 @@ impl Checker {
             if exists(&cand) {
                 return Some(cand);
             }
-            match prefix.rfind("::") {
-                Some(idx) => prefix = &prefix[..idx],
-                None => return None,
-            }
+            let idx = prefix.rfind("::")?;
+            prefix = &prefix[..idx];
         }
     }
 
@@ -464,6 +521,16 @@ impl Checker {
         self.error_span.get()
     }
 
+    pub fn last_error_origin(&self) -> Option<String> {
+        self.error_origin.borrow().clone()
+    }
+
+    fn set_active_origin(&self, origin: &str) {
+        if !origin.is_empty() {
+            *self.error_origin.borrow_mut() = Some(origin.to_string());
+        }
+    }
+
     fn mark_error_span(&self, span: Option<Span>) {
         if self.error_span.get().is_none() {
             self.error_span.set(span);
@@ -485,6 +552,7 @@ impl Checker {
                 ret,
                 vis: Vis::Public,
                 origin: "<extern>".into(),
+                is_pure: false,
             },
         );
         Ok(())
@@ -495,9 +563,46 @@ impl Checker {
         self.check_program(&mut cloned)
     }
 
+    fn require_std(&self, module: &str, feature: &str) -> Result<(), String> {
+        if self.std_imports.contains(module) {
+            return Ok(());
+        }
+        Err(format!(
+            "E0504: `{}` requires `import std.{}`; add it at the top of the file",
+            feature, module
+        ))
+    }
+
+    fn is_json_serializable(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        match ty {
+            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str => true,
+            Ty::List(elem) | Ty::Option(elem) => self.is_json_serializable(elem, seen),
+            Ty::Tuple(elems) => elems.iter().all(|e| self.is_json_serializable(e, seen)),
+            Ty::Struct(name) => {
+                if !seen.insert(name.clone()) {
+                    return true;
+                }
+                let ok = self.structs.get(name).is_some_and(|sd| {
+                    sd.fields
+                        .iter()
+                        .all(|(_, ft)| self.is_json_serializable(ft, seen))
+                });
+                seen.remove(name);
+                ok
+            }
+            _ => false,
+        }
+    }
+
     pub fn check_program(&mut self, p: &mut Program) -> Result<(), String> {
         self.error_span.set(None);
         self.python_imports.clear();
+        self.std_imports.clear();
+        self.error_span.set(None);
+        *self.error_origin.borrow_mut() = None;
+        self.in_timeout.set(false);
+        self.in_spawn.set(false);
+        self.in_pure.set(false);
         self.statics.clear();
         self.enums.clear();
         self.traits.clear();
@@ -514,13 +619,10 @@ impl Checker {
         self.spawn_ret_stack.borrow_mut().clear();
 
         for module in &p.python_imports {
-            if module != "math" {
-                return Err(format!(
-                    "E0500: unsupported Python module `{}`; currently supported module is `math`",
-                    module
-                ));
-            }
             self.python_imports.insert(module.clone());
+        }
+        for module in &p.std_imports {
+            self.std_imports.insert(module.clone());
         }
 
         // 1. Register enums & type aliases, detect alias cycles, resolve all types in Program.
@@ -714,6 +816,7 @@ impl Checker {
                         ret: f.ret.clone(),
                         vis: f.vis,
                         origin: f.origin.clone(),
+                        is_pure: f.is_pure,
                     },
                 );
             }
@@ -722,6 +825,7 @@ impl Checker {
 
         // 4b. Register & type-check top-level statics.
         for st in &mut p.statics {
+            self.set_active_origin(&st.origin);
             if self.statics.contains_key(&st.name) {
                 return Err(format!("E0104: duplicate static `{}`", st.name));
             }
@@ -778,6 +882,7 @@ impl Checker {
 
         // 6. Type-check `test` blocks (always checked even in normal builds).
         for t in &mut p.tests {
+            self.set_active_origin(&t.origin);
             *self.current_mod.borrow_mut() = mod_prefix_of(&t.name).to_string();
             let mut env = HashMap::new();
             let res = self.check_block(&mut t.body, &mut env, &Ty::Void, &t.origin, false);
@@ -799,6 +904,7 @@ impl Checker {
     }
 
     fn check_fn_body(&self, f: &mut FnDef) -> Result<(), String> {
+        self.set_active_origin(&f.origin);
         let prev_mod = self.current_mod.borrow().clone();
         *self.current_mod.borrow_mut() = mod_prefix_of(&f.name).to_string();
         let res = self.check_fn_body_inner(f);
@@ -860,7 +966,46 @@ impl Checker {
                 },
             );
         }
-        let returns = self.check_block(&mut f.body, &mut env, &f.ret, &f.origin, false)?;
+        for req in &mut f.requires {
+            let rt = self.check_expr_expected(req, &env, &f.origin, Some(&Ty::Bool), &f.ret)?;
+            if rt != Ty::Bool {
+                self.mark_error_span(expr_span(req));
+                return Err(format!(
+                    "E0401: `require` contract on `{}` must have type `bool`",
+                    f.name
+                ));
+            }
+        }
+        if !f.ensures.is_empty() {
+            let mut ensure_env = env.clone();
+            if f.ret != Ty::Void {
+                ensure_env.insert(
+                    "result".into(),
+                    VarInfo {
+                        ty: f.ret.clone(),
+                        mutable: false,
+                    },
+                );
+            }
+            for ens in &mut f.ensures {
+                let et =
+                    self.check_expr_expected(ens, &ensure_env, &f.origin, Some(&Ty::Bool), &f.ret)?;
+                if et != Ty::Bool {
+                    self.mark_error_span(expr_span(ens));
+                    return Err(format!(
+                        "E0401: `ensure` contract on `{}` must have type `bool`",
+                        f.name
+                    ));
+                }
+            }
+        }
+        let prev_pure = self.in_pure.get();
+        if f.is_pure {
+            self.in_pure.set(true);
+        }
+        let body_res = self.check_block(&mut f.body, &mut env, &f.ret, &f.origin, false);
+        self.in_pure.set(prev_pure);
+        let returns = body_res?;
         if f.ret != Ty::Void && !returns {
             return Err(format!(
                 "E0400: function `{}` does not return a value on every reachable path",
@@ -1005,9 +1150,7 @@ impl Checker {
             | Stmt::Guard {
                 cond: c,
                 else_body: b,
-            }
-            | Stmt::Unless { cond: c, body: b }
-            | Stmt::Until { cond: c, body: b } => {
+            } => {
                 self.resolve_expr_types(c, alias_map, enum_names, tp_names)?;
                 for st in b {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
@@ -1039,9 +1182,7 @@ impl Checker {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
                 }
             }
-            Stmt::Repeat { count: e, body }
-            | Stmt::Bench { label: e, body }
-            | Stmt::Retry { count: e, body } => {
+            Stmt::Repeat { count: e, body } | Stmt::Bench { label: e, body } => {
                 self.resolve_expr_types(e, alias_map, enum_names, tp_names)?;
                 for st in body {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
@@ -1063,6 +1204,47 @@ impl Checker {
             }
             Stmt::TensorDecl { values, .. } => {
                 self.resolve_expr_types(values, alias_map, enum_names, tp_names)?;
+            }
+            Stmt::MatrixDecl { rows, .. } => {
+                for row in rows {
+                    for cell in row {
+                        self.resolve_expr_types(cell, alias_map, enum_names, tp_names)?;
+                    }
+                }
+            }
+            Stmt::ForeignBlock {
+                env_args,
+                timeout_ms,
+                ..
+            } => {
+                for (_, val) in env_args {
+                    self.resolve_expr_types(val, alias_map, enum_names, tp_names)?;
+                }
+                if let Some(t) = timeout_ms {
+                    self.resolve_expr_types(t, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Sandbox(body) => {
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Stmt::Require(c) | Stmt::Ensure(c) | Stmt::Invariant(c) => {
+                self.resolve_expr_types(c, alias_map, enum_names, tp_names)?;
+            }
+            Stmt::With {
+                init,
+                cleanup,
+                body,
+                ..
+            } => {
+                self.resolve_expr_types(init, alias_map, enum_names, tp_names)?;
+                for st in cleanup {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
             }
             Stmt::Lock { body, .. } | Stmt::Once(body) => {
                 for st in body {
@@ -1157,17 +1339,6 @@ impl Checker {
                 self.resolve_expr_types(value, alias_map, enum_names, tp_names)?;
                 rty(target)?;
             }
-            Expr::Fuse { source, stages } => {
-                self.resolve_expr_types(source, alias_map, enum_names, tp_names)?;
-                for stage in stages {
-                    match stage {
-                        FuseStage::Map(expr) | FuseStage::Filter(expr) => {
-                            self.resolve_expr_types(expr, alias_map, enum_names, tp_names)?;
-                        }
-                        FuseStage::ReduceSum => {}
-                    }
-                }
-            }
             Expr::Spread(x)
             | Expr::Not(x)
             | Expr::Neg(x)
@@ -1204,15 +1375,6 @@ impl Checker {
                     self.resolve_expr_types(&mut arm.value, alias_map, enum_names, tp_names)?;
                 }
             }
-            Expr::Switch(scrut, arms) => {
-                self.resolve_expr_types(scrut, alias_map, enum_names, tp_names)?;
-                for arm in arms {
-                    for p in &mut arm.patterns {
-                        self.resolve_expr_types(p, alias_map, enum_names, tp_names)?;
-                    }
-                    self.resolve_expr_types(&mut arm.value, alias_map, enum_names, tp_names)?;
-                }
-            }
             Expr::Loop { body, .. } => {
                 for st in body {
                     self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
@@ -1228,6 +1390,34 @@ impl Checker {
             }
             Expr::Join(inner) => {
                 self.resolve_expr_types(inner, alias_map, enum_names, tp_names)?;
+            }
+            Expr::Grad { at, body, .. } => {
+                self.resolve_expr_types(at, alias_map, enum_names, tp_names)?;
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Expr::ParMap { iter, body, .. } => {
+                self.resolve_expr_types(iter, alias_map, enum_names, tp_names)?;
+                for st in body {
+                    self.resolve_stmt_types(st, alias_map, enum_names, tp_names)?;
+                }
+            }
+            Expr::CaptureForeign {
+                env_args,
+                ret_ty,
+                timeout_ms,
+                ..
+            } => {
+                for (_, val) in env_args {
+                    self.resolve_expr_types(val, alias_map, enum_names, tp_names)?;
+                }
+                if let Some(t) = ret_ty {
+                    rty(t)?;
+                }
+                if let Some(t) = timeout_ms {
+                    self.resolve_expr_types(t, alias_map, enum_names, tp_names)?;
+                }
             }
             _ => {}
         }
@@ -1312,6 +1502,12 @@ impl Checker {
                 m.ret =
                     self.resolve_ty_with_aliases(&m.ret, alias_map, enum_names, &mut visiting)?;
                 Self::mark_type_params(&mut m.ret, &tp);
+                for req in &mut m.requires {
+                    self.resolve_expr_types(req, alias_map, enum_names, &tp)?;
+                }
+                for ens in &mut m.ensures {
+                    self.resolve_expr_types(ens, alias_map, enum_names, &tp)?;
+                }
                 for st in &mut m.body {
                     self.resolve_stmt_types(st, alias_map, enum_names, &tp)?;
                 }
@@ -1330,6 +1526,12 @@ impl Checker {
             let mut visiting = HashSet::new();
             f.ret = self.resolve_ty_with_aliases(&f.ret, alias_map, enum_names, &mut visiting)?;
             Self::mark_type_params(&mut f.ret, &tp);
+            for req in &mut f.requires {
+                self.resolve_expr_types(req, alias_map, enum_names, &tp)?;
+            }
+            for ens in &mut f.ensures {
+                self.resolve_expr_types(ens, alias_map, enum_names, &tp)?;
+            }
             for st in &mut f.body {
                 self.resolve_stmt_types(st, alias_map, enum_names, &tp)?;
             }
@@ -1467,9 +1669,7 @@ impl Checker {
             | Stmt::Guard {
                 cond: c,
                 else_body: b,
-            }
-            | Stmt::Unless { cond: c, body: b }
-            | Stmt::Until { cond: c, body: b } => {
+            } => {
                 self.subst_expr(c, map);
                 for st in b {
                     self.subst_stmt(st, map);
@@ -1499,9 +1699,7 @@ impl Checker {
                     self.subst_stmt(st, map);
                 }
             }
-            Stmt::Repeat { count: e, body }
-            | Stmt::Bench { label: e, body }
-            | Stmt::Retry { count: e, body } => {
+            Stmt::Repeat { count: e, body } | Stmt::Bench { label: e, body } => {
                 self.subst_expr(e, map);
                 for st in body {
                     self.subst_stmt(st, map);
@@ -1523,6 +1721,47 @@ impl Checker {
             }
             Stmt::TensorDecl { values, .. } => {
                 self.subst_expr(values, map);
+            }
+            Stmt::MatrixDecl { rows, .. } => {
+                for row in rows {
+                    for cell in row {
+                        self.subst_expr(cell, map);
+                    }
+                }
+            }
+            Stmt::ForeignBlock {
+                env_args,
+                timeout_ms,
+                ..
+            } => {
+                for (_, val) in env_args {
+                    self.subst_expr(val, map);
+                }
+                if let Some(t) = timeout_ms {
+                    self.subst_expr(t, map);
+                }
+            }
+            Stmt::Sandbox(body) => {
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Stmt::Require(c) | Stmt::Ensure(c) | Stmt::Invariant(c) => {
+                self.subst_expr(c, map);
+            }
+            Stmt::With {
+                init,
+                cleanup,
+                body,
+                ..
+            } => {
+                self.subst_expr(init, map);
+                for st in cleanup {
+                    self.subst_stmt(st, map);
+                }
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
             }
             Stmt::Lock { body, .. } | Stmt::Once(body) => {
                 for st in body {
@@ -1602,17 +1841,6 @@ impl Checker {
                 self.subst_expr(value, map);
                 *target = subst_ty(target, map);
             }
-            Expr::Fuse { source, stages } => {
-                self.subst_expr(source, map);
-                for stage in stages {
-                    match stage {
-                        FuseStage::Map(expr) | FuseStage::Filter(expr) => {
-                            self.subst_expr(expr, map);
-                        }
-                        FuseStage::ReduceSum => {}
-                    }
-                }
-            }
             Expr::Spread(x)
             | Expr::Not(x)
             | Expr::Neg(x)
@@ -1647,15 +1875,6 @@ impl Checker {
                     self.subst_expr(&mut arm.value, map);
                 }
             }
-            Expr::Switch(scrut, arms) => {
-                self.subst_expr(scrut, map);
-                for arm in arms {
-                    for p in &mut arm.patterns {
-                        self.subst_expr(p, map);
-                    }
-                    self.subst_expr(&mut arm.value, map);
-                }
-            }
             Expr::Loop { body, .. } => {
                 for st in body {
                     self.subst_stmt(st, map);
@@ -1670,6 +1889,34 @@ impl Checker {
                 }
             }
             Expr::Join(inner) => self.subst_expr(inner, map),
+            Expr::Grad { at, body, .. } => {
+                self.subst_expr(at, map);
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Expr::ParMap { iter, body, .. } => {
+                self.subst_expr(iter, map);
+                for st in body {
+                    self.subst_stmt(st, map);
+                }
+            }
+            Expr::CaptureForeign {
+                env_args,
+                ret_ty,
+                timeout_ms,
+                ..
+            } => {
+                for (_, val) in env_args {
+                    self.subst_expr(val, map);
+                }
+                if let Some(t) = ret_ty {
+                    *t = subst_ty(t, map);
+                }
+                if let Some(t) = timeout_ms {
+                    self.subst_expr(t, map);
+                }
+            }
             _ => {}
         }
     }
@@ -1704,6 +1951,12 @@ impl Checker {
         for d in new_fn.default_params.iter_mut().flatten() {
             self.subst_expr(d, &map);
         }
+        for req in &mut new_fn.requires {
+            self.subst_expr(req, &map);
+        }
+        for ens in &mut new_fn.ensures {
+            self.subst_expr(ens, &map);
+        }
         for st in &mut new_fn.body {
             self.subst_stmt(st, &map);
         }
@@ -1714,6 +1967,7 @@ impl Checker {
             ret: new_fn.ret.clone(),
             vis: new_fn.vis,
             origin: new_fn.origin.clone(),
+            is_pure: new_fn.is_pure,
         };
         if self
             .instantiated_fn_names
@@ -2030,6 +2284,12 @@ impl Checker {
                 Ok(false)
             }
             Stmt::Assign(n, e) => {
+                if self.in_pure.get() && !env.contains_key(n.as_str()) {
+                    return Err(format!(
+                        "E0500: cannot mutate global static `{}` inside a `pure` function or `sandbox` block",
+                        n
+                    ));
+                }
                 let v = self.lookup_var_mut_name(n, env, origin)?;
                 if !v.mutable {
                     return Err(format!(
@@ -2084,6 +2344,13 @@ impl Checker {
                         );
                     }
                 };
+                if self.in_pure.get() && !env.contains_key(root) {
+                    self.mark_error_span(expr_span(target));
+                    return Err(format!(
+                        "E0500: cannot mutate global static `{}` inside a `pure` function or `sandbox` block",
+                        root
+                    ));
+                }
 
                 let var = match self.lookup_var_ro(root, env, origin) {
                     Ok(var) => var,
@@ -2141,6 +2408,13 @@ impl Checker {
                 let root = field_root_var(base).ok_or_else(|| {
                     "E0500: array assignment target must be rooted in a local variable".to_string()
                 })?;
+                if self.in_pure.get() && !env.contains_key(root) {
+                    self.mark_error_span(expr_span(base));
+                    return Err(format!(
+                        "E0500: cannot mutate global static `{}` inside a `pure` function or `sandbox` block",
+                        root
+                    ));
+                }
                 let var = self.lookup_var_ro(root, env, origin)?;
                 if !var.mutable {
                     return Err(format!(
@@ -2296,27 +2570,7 @@ impl Checker {
                     result?;
                     Ok(false)
                 }
-                Stmt::Until { cond, body } => {
-                    if self.check_expr_expected(cond, env, origin, Some(&Ty::Bool), ret)?
-                        != Ty::Bool
-                    {
-                        self.mark_error_span(expr_span(cond));
-                        return Err("E0308: condition must have type bool".into());
-                    }
-                    let mut child = env.clone();
-                    self.loop_depth.set(self.loop_depth.get() + 1);
-                    self.loop_stack.borrow_mut().push(LoopFrame {
-                        label: Some(label.clone()),
-                        is_loop_expr: false,
-                        break_ty: None,
-                    });
-                    let res = self.check_block(body, &mut child, ret, origin, parallel);
-                    self.loop_stack.borrow_mut().pop();
-                    self.loop_depth.set(self.loop_depth.get() - 1);
-                    res?;
-                    Ok(false)
-                }
-                Stmt::Repeat { count, body } | Stmt::Retry { count, body } => {
+                Stmt::Repeat { count, body } => {
                     if self.check_expr_expected(count, env, origin, Some(&Ty::I64), ret)? != Ty::I64
                     {
                         self.mark_error_span(expr_span(count));
@@ -2341,6 +2595,12 @@ impl Checker {
                     size,
                     body,
                 } => {
+                    if env.contains_key(var) {
+                        return Err(format!(
+                            "E0104: loop variable `{}` is declared more than once in this scope",
+                            var
+                        ));
+                    }
                     let src_ty = self.check_expr(source, env, origin)?;
                     let elem_ty = match src_ty {
                         Ty::List(elem) => elem,
@@ -2386,38 +2646,19 @@ impl Checker {
                 _ => self.check_stmt(inner, env, ret, origin, parallel),
             },
             Stmt::Defer(stmts) => {
-                let prev = self.in_defer.get();
+                let prev_defer = self.in_defer.get();
+                let prev_loop = self.loop_depth.get();
+                let prev_tx = self.tx_depth.get();
+                let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
                 self.in_defer.set(true);
+                self.loop_depth.set(0);
+                self.tx_depth.set(0);
                 let mut inner = env.clone();
                 let res = self.check_block(stmts, &mut inner, ret, origin, parallel);
-                self.in_defer.set(prev);
-                res?;
-                Ok(false)
-            }
-            Stmt::Unless { cond, body } => {
-                if self.check_expr_expected(cond, env, origin, Some(&Ty::Bool), ret)? != Ty::Bool {
-                    self.mark_error_span(expr_span(cond));
-                    return Err("E0308: condition must have type bool".into());
-                }
-                let mut child = env.clone();
-                self.check_block(body, &mut child, ret, origin, parallel)?;
-                Ok(false)
-            }
-            Stmt::Until { cond, body } => {
-                if self.check_expr_expected(cond, env, origin, Some(&Ty::Bool), ret)? != Ty::Bool {
-                    self.mark_error_span(expr_span(cond));
-                    return Err("E0308: condition must have type bool".into());
-                }
-                let mut child = env.clone();
-                self.loop_depth.set(self.loop_depth.get() + 1);
-                self.loop_stack.borrow_mut().push(LoopFrame {
-                    label: None,
-                    is_loop_expr: false,
-                    break_ty: None,
-                });
-                let res = self.check_block(body, &mut child, ret, origin, parallel);
-                self.loop_stack.borrow_mut().pop();
-                self.loop_depth.set(self.loop_depth.get() - 1);
+                *self.loop_stack.borrow_mut() = prev_stack;
+                self.loop_depth.set(prev_loop);
+                self.tx_depth.set(prev_tx);
+                self.in_defer.set(prev_defer);
                 res?;
                 Ok(false)
             }
@@ -2440,6 +2681,7 @@ impl Checker {
                 Ok(false)
             }
             Stmt::Bench { label, body } => {
+                self.require_std("bench", "bench")?;
                 if self.check_expr_expected(label, env, origin, Some(&Ty::Str), ret)? != Ty::Str {
                     self.mark_error_span(expr_span(label));
                     return Err("E0308: `bench` label must have type str".into());
@@ -2448,26 +2690,9 @@ impl Checker {
                 self.check_block(body, &mut child, ret, origin, parallel)
             }
             Stmt::Trace(body) => {
+                self.require_std("bench", "trace")?;
                 let mut child = env.clone();
                 self.check_block(body, &mut child, ret, origin, parallel)
-            }
-            Stmt::Retry { count, body } => {
-                if self.check_expr_expected(count, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
-                    self.mark_error_span(expr_span(count));
-                    return Err("E0308: `retry` count must have type i64".into());
-                }
-                let mut child = env.clone();
-                self.loop_depth.set(self.loop_depth.get() + 1);
-                self.loop_stack.borrow_mut().push(LoopFrame {
-                    label: None,
-                    is_loop_expr: false,
-                    break_ty: None,
-                });
-                let res = self.check_block(body, &mut child, ret, origin, parallel);
-                self.loop_stack.borrow_mut().pop();
-                self.loop_depth.set(self.loop_depth.get() - 1);
-                res?;
-                Ok(false)
             }
             Stmt::Batch {
                 var,
@@ -2475,6 +2700,13 @@ impl Checker {
                 size,
                 body,
             } => {
+                self.require_std("ml", "batch")?;
+                if env.contains_key(var) {
+                    return Err(format!(
+                        "E0104: loop variable `{}` is declared more than once in this scope",
+                        var
+                    ));
+                }
                 let src_ty = self.check_expr(source, env, origin)?;
                 let elem_ty = match src_ty {
                     Ty::List(elem) => elem,
@@ -2521,6 +2753,13 @@ impl Checker {
                 mutable,
                 values,
             } => {
+                self.require_std("ml", "tensor")?;
+                if env.contains_key(name) {
+                    return Err(format!(
+                        "E0104: variable `{}` is declared more than once in this scope",
+                        name
+                    ));
+                }
                 let f64_list = Ty::List(Box::new(Ty::F64));
                 let val_ty = self.check_expr_expected(values, env, origin, Some(&f64_list), ret)?;
                 if val_ty != f64_list {
@@ -2539,7 +2778,157 @@ impl Checker {
                 );
                 Ok(false)
             }
-            Stmt::ForeignBlock { .. } => Ok(false),
+            Stmt::MatrixDecl {
+                name,
+                mutable,
+                rows,
+            } => {
+                self.require_std("ml", "matrix")?;
+                if env.contains_key(name) {
+                    return Err(format!(
+                        "E0104: variable `{}` is declared more than once in this scope",
+                        name
+                    ));
+                }
+                if rows.is_empty() {
+                    return Err("E0308: `matrix` literal must have at least one row".into());
+                }
+                let expected_cols = rows[0].len();
+                if expected_cols == 0 {
+                    return Err("E0308: `matrix` rows cannot be empty".into());
+                }
+                for row in rows.iter_mut() {
+                    if row.len() != expected_cols {
+                        return Err(format!(
+                            "E0308: `matrix` rows must have equal length (expected {}, got {})",
+                            expected_cols,
+                            row.len()
+                        ));
+                    }
+                    for cell in row.iter_mut() {
+                        let ct =
+                            self.check_expr_expected(cell, env, origin, Some(&Ty::F64), ret)?;
+                        if ct != Ty::F64 {
+                            self.mark_error_span(expr_span(cell));
+                            return Err(format!(
+                                "E0308: `matrix` elements must have type f64, got {:?}",
+                                ct
+                            ));
+                        }
+                    }
+                }
+                env.insert(
+                    name.clone(),
+                    VarInfo {
+                        ty: Ty::List(Box::new(Ty::F64)),
+                        mutable: *mutable,
+                    },
+                );
+                Ok(false)
+            }
+            Stmt::ForeignBlock {
+                lang,
+                env_args,
+                timeout_ms,
+                ..
+            } => {
+                self.require_std("foreign", lang)?;
+                if self.tx_depth.get() > 0 {
+                    return Err(format!(
+                        "E0505: foreign `{} {{ ... }}` block is not allowed inside `transaction` (cannot be rolled back)",
+                        lang
+                    ));
+                }
+                if self.in_pure.get() || self.policy.deny_exec || self.policy.safe_mode {
+                    return Err(format!(
+                        "E0500: foreign `{} {{ ... }}` block is forbidden in `pure`/`sandbox` or `--deny-exec`/`--safe-mode`",
+                        lang
+                    ));
+                }
+                if !self.policy.is_foreign_lang_allowed(lang) {
+                    return Err(format!(
+                        "E0500: foreign language `{}` is not permitted by `--allow-foreign`",
+                        lang
+                    ));
+                }
+                if let Some(t) = timeout_ms {
+                    if self.check_expr_expected(t, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
+                        self.mark_error_span(expr_span(t));
+                        return Err("E0308: foreign block timeout must have type `i64` (ms)".into());
+                    }
+                }
+                for (_, val) in env_args.iter_mut() {
+                    let vt = self.check_expr_expected(val, env, origin, None, ret)?;
+                    let mut seen = HashSet::new();
+                    if !self.is_json_serializable(&vt, &mut seen) {
+                        self.mark_error_span(expr_span(val));
+                        return Err(format!(
+                            "E0308: foreign input value type `{:?}` is not JSON-serializable",
+                            vt
+                        ));
+                    }
+                }
+                Ok(false)
+            }
+            Stmt::Sandbox(body) => {
+                self.require_std("safety", "sandbox")?;
+                let prev_pure = self.in_pure.get();
+                self.in_pure.set(true);
+                let mut child = env.clone();
+                let res = self.check_block(body, &mut child, ret, origin, parallel);
+                self.in_pure.set(prev_pure);
+                res
+            }
+            Stmt::Require(cond) | Stmt::Ensure(cond) | Stmt::Invariant(cond) => {
+                self.require_std("safety", "require/ensure/invariant")?;
+                if self.check_expr_expected(cond, env, origin, Some(&Ty::Bool), ret)? != Ty::Bool {
+                    self.mark_error_span(expr_span(cond));
+                    return Err("E0401: contract condition must have type `bool`".into());
+                }
+                Ok(false)
+            }
+            Stmt::With {
+                name,
+                mutable,
+                init,
+                cleanup,
+                body,
+            } => {
+                if env.contains_key(name) {
+                    return Err(format!(
+                        "E0104: variable `{}` is declared more than once in this scope",
+                        name
+                    ));
+                }
+                let it = self.check_expr_expected(init, env, origin, None, ret)?;
+                if it == Ty::Void {
+                    self.mark_error_span(expr_span(init));
+                    return Err("E0308: `with` initializer cannot have type void".into());
+                }
+                let mut child = env.clone();
+                child.insert(
+                    name.clone(),
+                    VarInfo {
+                        ty: it,
+                        mutable: *mutable,
+                    },
+                );
+                let prev_defer = self.in_defer.get();
+                let prev_loop = self.loop_depth.get();
+                let prev_tx = self.tx_depth.get();
+                let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
+                self.in_defer.set(true);
+                self.loop_depth.set(0);
+                self.tx_depth.set(0);
+                let mut cleanup_env = child.clone();
+                let cl_res = self.check_block(cleanup, &mut cleanup_env, ret, origin, parallel);
+                *self.loop_stack.borrow_mut() = prev_stack;
+                self.loop_depth.set(prev_loop);
+                self.tx_depth.set(prev_tx);
+                self.in_defer.set(prev_defer);
+                cl_res?;
+                self.check_block(body, &mut child, ret, origin, parallel)
+            }
             Stmt::Guard { cond, else_body } => {
                 if self.check_expr_expected(cond, env, origin, Some(&Ty::Bool), ret)? != Ty::Bool {
                     self.mark_error_span(expr_span(cond));
@@ -2559,6 +2948,12 @@ impl Checker {
                 if self.in_defer.get() {
                     return Err("E0403: `return` is not allowed inside `defer`".into());
                 }
+                if self.in_timeout.get() {
+                    if let Some(expr) = e {
+                        self.mark_error_span(expr_span(expr));
+                    }
+                    return Err("E0403: `return` is not allowed inside a `timeout` body".into());
+                }
                 if parallel {
                     if let Some(expr) = e {
                         self.mark_error_span(expr_span(expr));
@@ -2568,6 +2963,17 @@ impl Checker {
                 let inferring_spawn = matches!(ret, Ty::TypeParam(n) if n == "__spawn_infer__");
                 match e {
                     Some(expr) => {
+                        if let Expr::Ref(inner) | Expr::MutRef(inner) = strip_located(expr) {
+                            if let Expr::Var(vname) = strip_located(inner) {
+                                if env.contains_key(vname) && !self.statics.contains_key(vname) {
+                                    self.mark_error_span(expr_span(expr));
+                                    return Err(format!(
+                                        "E0311: cannot return reference to local variable `{}` (would dangle after function return)",
+                                        vname
+                                    ));
+                                }
+                            }
+                        }
                         if inferring_spawn {
                             let prev = self.spawn_ret_stack.borrow().last().cloned().flatten();
                             let t =
@@ -2755,6 +3161,7 @@ impl Checker {
                 Ok(false)
             }
             Stmt::Lock { body, .. } => {
+                self.require_std("async", "lock")?;
                 let mut child = env.clone();
                 self.check_block(body, &mut child, ret, origin, parallel)
             }
@@ -2768,18 +3175,32 @@ impl Checker {
                 body,
                 else_body,
             } => {
+                self.require_std("async", "timeout")?;
                 if self.check_expr_expected(ms, env, origin, Some(&Ty::I64), ret)? != Ty::I64 {
                     self.mark_error_span(expr_span(ms));
                     return Err("E0308: `timeout` duration must have type i64".into());
                 }
+                let prev_timeout = self.in_timeout.get();
+                let prev_loop = self.loop_depth.get();
+                let prev_tx = self.tx_depth.get();
+                let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
+                self.in_timeout.set(true);
+                self.loop_depth.set(0);
+                self.tx_depth.set(0);
                 let mut child_body = env.clone();
-                let body_ret = self.check_block(body, &mut child_body, ret, origin, parallel)?;
+                let body_res = self.check_block(body, &mut child_body, ret, origin, parallel);
+                *self.loop_stack.borrow_mut() = prev_stack;
+                self.loop_depth.set(prev_loop);
+                self.tx_depth.set(prev_tx);
+                self.in_timeout.set(prev_timeout);
+                let body_ret = body_res?;
                 let mut child_else = env.clone();
                 let else_ret =
                     self.check_block(else_body, &mut child_else, ret, origin, parallel)?;
                 Ok(body_ret && else_ret && !else_body.is_empty())
             }
             Stmt::Transaction { body, else_body } => {
+                self.require_std("async", "transaction")?;
                 let mut child_body = env.clone();
                 self.tx_depth.set(self.tx_depth.get() + 1);
                 let body_res = self.check_block(body, &mut child_body, ret, origin, parallel);
@@ -2791,6 +3212,7 @@ impl Checker {
                 Ok(body_ret && else_ret && !else_body.is_empty())
             }
             Stmt::Rollback => {
+                self.require_std("async", "rollback")?;
                 if self.tx_depth.get() == 0 {
                     return Err(
                         "E0405: `rollback` is only valid inside a `transaction` block".into(),
@@ -2878,6 +3300,20 @@ impl Checker {
                 let root = field_root_var(inner).ok_or_else(|| {
                     "E0308: `&mut` requires a mutable variable or place expression".to_string()
                 })?;
+                if self.in_spawn.get() {
+                    self.mark_error_span(expr_span(inner));
+                    return Err(format!(
+                        "E0312: cannot take mutable reference `&mut {}` inside `spawn` (potential data race)",
+                        root
+                    ));
+                }
+                if self.in_pure.get() && !env.contains_key(root) {
+                    self.mark_error_span(expr_span(inner));
+                    return Err(format!(
+                        "E0500: cannot take `&mut` to global static `{}` inside a `pure` function or `sandbox` block",
+                        root
+                    ));
+                }
                 let var = self.lookup_var_ro(root, env, origin)?;
                 if !var.mutable && !matches!(var.ty, Ty::MutRef(_)) {
                     return Err(format!(
@@ -2910,65 +3346,13 @@ impl Checker {
                 }
                 Ok(target.clone())
             }
-            Expr::Fuse { source, stages } => {
-                let source_ty = self.check_expr_expected(source, env, origin, None, fn_ret)?;
-                let value_ty = match source_ty {
-                    Ty::List(elem) if matches!(*elem, Ty::I64 | Ty::F64) => *elem,
-                    other => {
-                        self.mark_error_span(expr_span(source));
-                        return Err(format!(
-                            "E0308: `fuse` source must be a list of numeric values, got {:?}",
-                            other
-                        ));
-                    }
-                };
-                let mut stage_env = env.clone();
-                stage_env.insert(
-                    "value".into(),
-                    VarInfo {
-                        ty: value_ty.clone(),
-                        mutable: false,
-                    },
-                );
-                let mut reduced = false;
-                for stage in stages {
-                    match stage {
-                        FuseStage::Map(expr) if !reduced => {
-                            let mapped =
-                                self.check_expr_expected(expr, &stage_env, origin, None, fn_ret)?;
-                            if mapped != value_ty {
-                                self.mark_error_span(expr_span(expr));
-                                return Err(format!(
-                                    "E0308: fused `map` must preserve element type {:?}, got {:?}",
-                                    value_ty, mapped
-                                ));
-                            }
-                        }
-                        FuseStage::Filter(expr) if !reduced => {
-                            if self.check_expr_expected(
-                                expr,
-                                &stage_env,
-                                origin,
-                                Some(&Ty::Bool),
-                                fn_ret,
-                            )? != Ty::Bool
-                            {
-                                self.mark_error_span(expr_span(expr));
-                                return Err(
-                                    "E0308: fused `filter` predicate must have type bool".into()
-                                );
-                            }
-                        }
-                        FuseStage::ReduceSum if !reduced => reduced = true,
-                        _ => return Err("E0308: `reduce sum` must be the final fuse stage".into()),
-                    }
-                }
-                if !reduced {
-                    return Err("E0308: fuse pipeline must end with `reduce sum`".into());
-                }
-                Ok(value_ty)
-            }
             Expr::Try(inner) => {
+                if self.in_spawn.get() || self.in_timeout.get() || self.in_defer.get() {
+                    return Err(
+                        "E0403: `?` operator cannot propagate out of `spawn`, `timeout`, or `defer`"
+                            .into(),
+                    );
+                }
                 let it = self.check_expr_expected(inner, env, origin, None, fn_ret)?;
                 match it {
                     Ty::Result(ok_t, err_t) => {
@@ -3014,46 +3398,6 @@ impl Checker {
                 self.loop_depth.set(self.loop_depth.get() - 1);
                 res?;
                 Ok(frame.break_ty.unwrap_or(Ty::Void))
-            }
-            Expr::Switch(scrutinee, arms) => {
-                let st = self.check_expr_expected(scrutinee, env, origin, None, fn_ret)?;
-                if arms.is_empty() {
-                    return Err("E0308: `switch` must contain at least one arm".into());
-                }
-                let mut has_default = false;
-                let mut res_ty: Option<Ty> = expected.cloned();
-                for arm in arms.iter_mut() {
-                    if arm.is_default {
-                        has_default = true;
-                    }
-                    for pat in &mut arm.patterns {
-                        let pt = self.check_expr_expected(pat, env, origin, Some(&st), fn_ret)?;
-                        if !ty_assignable(&st, &pt) && st != pt {
-                            return Err(format!(
-                                "E0308: `switch` pattern has type {:?}, expected {:?}",
-                                pt, st
-                            ));
-                        }
-                    }
-                    let vt = self.check_expr_expected(
-                        &mut arm.value,
-                        env,
-                        origin,
-                        res_ty.as_ref(),
-                        fn_ret,
-                    )?;
-                    if let Some(ref exp) = res_ty {
-                        if !ty_assignable(exp, &vt) && !ty_assignable(&vt, exp) {
-                            return Err("E0308: `switch` arms must have compatible types".into());
-                        }
-                    } else {
-                        res_ty = Some(vt);
-                    }
-                }
-                if !has_default {
-                    return Err("E0308: `switch` requires a default `_` or `else` arm".into());
-                }
-                Ok(res_ty.unwrap_or(Ty::Void))
             }
             Expr::EnumInit {
                 enum_name,
@@ -3325,6 +3669,13 @@ impl Checker {
                     }
                 }
 
+                let is_bool_exhaustive = st == Ty::Bool
+                    && arms.iter().any(|a| {
+                        matches!(a.pattern, MatchPattern::Bool(true)) && a.guard.is_none()
+                    })
+                    && arms.iter().any(|a| {
+                        matches!(a.pattern, MatchPattern::Bool(false)) && a.guard.is_none()
+                    });
                 let is_result_exhaustive = matches!(st, Ty::Result(_, _))
                     && arms
                         .iter()
@@ -3344,9 +3695,44 @@ impl Checker {
                     false
                 };
 
-                if !has_catchall && !is_result_exhaustive && !is_enum_exhaustive {
+                if !has_catchall
+                    && !is_bool_exhaustive
+                    && !is_result_exhaustive
+                    && !is_enum_exhaustive
+                {
+                    if let Ty::Enum(ref ename) = st {
+                        let en = self.enums.get(ename).unwrap();
+                        let missing: Vec<&str> = en
+                            .variants
+                            .iter()
+                            .filter(|v| {
+                                !arms.iter().any(|a| {
+                                    a.guard.is_none()
+                                        && matches!(&a.pattern, MatchPattern::Variant { variant, .. } if variant == &v.name)
+                                })
+                            })
+                            .map(|v| v.name.as_str())
+                            .collect();
+                        return Err(format!(
+                            "E0406: non-exhaustive `match` on enum `{}`; missing variant(s): {}",
+                            ename,
+                            missing.join(", ")
+                        ));
+                    }
+                    if st == Ty::Bool {
+                        return Err(
+                            "E0406: non-exhaustive `match` on `bool`; handle both `true` and `false` or add `_`"
+                                .into(),
+                        );
+                    }
+                    if matches!(st, Ty::Result(_, _)) {
+                        return Err(
+                            "E0406: non-exhaustive `match` on `Result`; handle both `Ok` and `Err` or add `_`"
+                                .into(),
+                        );
+                    }
                     return Err(
-                        "E0308: match requires a final unguarded `_` or exhaustive arms".into(),
+                        "E0406: match requires a final unguarded `_` or exhaustive arms".into(),
                     );
                 }
                 Ok(result_ty.unwrap())
@@ -3698,18 +4084,26 @@ impl Checker {
                 }
             }
             Expr::Spawn { body, expr } => {
+                self.require_std("async", "spawn")?;
                 if let Some(ex) = expr {
                     let exp_inner = match expected {
                         Some(Ty::Task(t)) => Some(t.as_ref()),
                         _ => None,
                     };
-                    let inner_ty =
-                        self.check_expr_expected(ex, env, origin, exp_inner, &Ty::Void)?;
+                    let prev_spawn = self.in_spawn.get();
+                    self.in_spawn.set(true);
+                    let inner_res = self.check_expr_expected(ex, env, origin, exp_inner, &Ty::Void);
+                    self.in_spawn.set(prev_spawn);
+                    let inner_ty = inner_res?;
                     return Ok(Ty::Task(Box::new(inner_ty)));
                 }
+                let prev_spawn = self.in_spawn.get();
+                let prev_timeout = self.in_timeout.get();
                 let prev_loop = self.loop_depth.get();
                 let prev_tx = self.tx_depth.get();
                 let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
+                self.in_spawn.set(true);
+                self.in_timeout.set(false);
                 self.loop_depth.set(0);
                 self.tx_depth.set(0);
 
@@ -3729,6 +4123,8 @@ impl Checker {
                 *self.loop_stack.borrow_mut() = prev_stack;
                 self.loop_depth.set(prev_loop);
                 self.tx_depth.set(prev_tx);
+                self.in_timeout.set(prev_timeout);
+                self.in_spawn.set(prev_spawn);
 
                 let returns = res?;
                 let actual_ret = expected_ret.or(inferred).unwrap_or(Ty::Void);
@@ -3741,6 +4137,7 @@ impl Checker {
                 Ok(Ty::Task(Box::new(actual_ret)))
             }
             Expr::Join(inner) => {
+                self.require_std("async", "join")?;
                 let t = self.check_expr_expected(inner, env, origin, None, fn_ret)?;
                 match t {
                     Ty::Task(res) => Ok(*res),
@@ -3751,6 +4148,160 @@ impl Checker {
                             other
                         ))
                     }
+                }
+            }
+            Expr::Grad { var, at, body } => {
+                self.require_std("ml", "grad")?;
+                let at_ty = self.check_expr_expected(at, env, origin, Some(&Ty::F64), fn_ret)?;
+                if at_ty != Ty::F64 {
+                    self.mark_error_span(expr_span(at));
+                    return Err(format!(
+                        "E0308: `grad` point must have type f64, got {:?}",
+                        at_ty
+                    ));
+                }
+                let mut child = env.clone();
+                child.insert(
+                    var.clone(),
+                    VarInfo {
+                        ty: Ty::F64,
+                        mutable: false,
+                    },
+                );
+                let prev_loop = self.loop_depth.get();
+                let prev_tx = self.tx_depth.get();
+                let prev_spawn = self.in_spawn.get();
+                let prev_timeout = self.in_timeout.get();
+                let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
+                self.in_spawn.set(true);
+                self.in_timeout.set(false);
+                self.loop_depth.set(0);
+                self.tx_depth.set(0);
+                let res = self.check_block(body, &mut child, &Ty::F64, origin, false);
+                *self.loop_stack.borrow_mut() = prev_stack;
+                self.loop_depth.set(prev_loop);
+                self.tx_depth.set(prev_tx);
+                self.in_timeout.set(prev_timeout);
+                self.in_spawn.set(prev_spawn);
+                let returns = res?;
+                if !returns {
+                    return Err(
+                        "E0400: `grad` block must return an `f64` value on every path".into(),
+                    );
+                }
+                Ok(Ty::F64)
+            }
+            Expr::ParMap { var, iter, body } => {
+                self.require_std("ml", "par_map")?;
+                let it_ty = self.check_expr_expected(iter, env, origin, None, fn_ret)?;
+                let elem_ty = match it_ty {
+                    Ty::List(inner) => *inner,
+                    other => {
+                        self.mark_error_span(expr_span(iter));
+                        return Err(format!(
+                            "E0308: `par_map` source must be a list, got {:?}",
+                            other
+                        ));
+                    }
+                };
+                let exp_elem = match expected {
+                    Some(Ty::List(inner)) => Some((**inner).clone()),
+                    _ => None,
+                };
+                let ret_target = exp_elem
+                    .clone()
+                    .unwrap_or_else(|| Ty::TypeParam("__spawn_infer__".into()));
+                self.spawn_ret_stack.borrow_mut().push(exp_elem.clone());
+                let prev_loop = self.loop_depth.get();
+                let prev_tx = self.tx_depth.get();
+                let prev_spawn = self.in_spawn.get();
+                let prev_timeout = self.in_timeout.get();
+                let prev_stack = std::mem::take(&mut *self.loop_stack.borrow_mut());
+                self.in_spawn.set(true);
+                self.in_timeout.set(false);
+                self.loop_depth.set(0);
+                self.tx_depth.set(0);
+                let mut child = env.clone();
+                child.insert(
+                    var.clone(),
+                    VarInfo {
+                        ty: elem_ty,
+                        mutable: false,
+                    },
+                );
+                let res = self.check_block(body, &mut child, &ret_target, origin, false);
+                let inferred = self.spawn_ret_stack.borrow_mut().pop().flatten();
+                *self.loop_stack.borrow_mut() = prev_stack;
+                self.loop_depth.set(prev_loop);
+                self.tx_depth.set(prev_tx);
+                self.in_timeout.set(prev_timeout);
+                self.in_spawn.set(prev_spawn);
+                let returns = res?;
+                let out_elem = exp_elem.or(inferred).ok_or_else(|| {
+                    "E0400: `par_map` body must return a value on every path".to_string()
+                })?;
+                if !returns || out_elem == Ty::Void {
+                    return Err(
+                        "E0400: `par_map` body must return a non-void value on every path".into(),
+                    );
+                }
+                Ok(Ty::List(Box::new(out_elem)))
+            }
+            Expr::CaptureForeign {
+                lang,
+                env_args,
+                ret_ty,
+                timeout_ms,
+                ..
+            } => {
+                self.require_std("foreign", &format!("capture {}", lang))?;
+                if self.tx_depth.get() > 0 {
+                    return Err(format!(
+                        "E0505: `capture {} {{ ... }}` is not allowed inside `transaction` (cannot be rolled back)",
+                        lang
+                    ));
+                }
+                if self.in_pure.get() || self.policy.deny_exec || self.policy.safe_mode {
+                    return Err(format!(
+                        "E0500: `capture {} {{ ... }}` is forbidden in `pure`/`sandbox` or `--deny-exec`/`--safe-mode`",
+                        lang
+                    ));
+                }
+                if !self.policy.is_foreign_lang_allowed(lang) {
+                    return Err(format!(
+                        "E0500: foreign language `{}` is not permitted by `--allow-foreign`",
+                        lang
+                    ));
+                }
+                if let Some(t) = timeout_ms {
+                    if self.check_expr_expected(t, env, origin, Some(&Ty::I64), fn_ret)? != Ty::I64
+                    {
+                        self.mark_error_span(expr_span(t));
+                        return Err("E0308: foreign block timeout must have type `i64` (ms)".into());
+                    }
+                }
+                for (_, val) in env_args.iter_mut() {
+                    let vt = self.check_expr_expected(val, env, origin, None, fn_ret)?;
+                    let mut seen = HashSet::new();
+                    if !self.is_json_serializable(&vt, &mut seen) {
+                        self.mark_error_span(expr_span(val));
+                        return Err(format!(
+                            "E0308: foreign input value type `{:?}` is not JSON-serializable",
+                            vt
+                        ));
+                    }
+                }
+                if let Some(rt) = ret_ty {
+                    let mut seen = HashSet::new();
+                    if !self.is_json_serializable(rt, &mut seen) {
+                        return Err(format!(
+                            "E0308: foreign return type `{:?}` is not JSON-deserializable",
+                            rt
+                        ));
+                    }
+                    Ok(Ty::Result(Box::new(rt.clone()), Box::new(Ty::Str)))
+                } else {
+                    Ok(Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)))
                 }
             }
             Expr::Var(n) => self.lookup_var_mut_name(n, env, origin).map(|v| v.ty),
@@ -3871,34 +4422,39 @@ impl Checker {
                 function,
                 args,
             } => {
+                if self.in_pure.get() || self.policy.deny_exec || self.policy.safe_mode {
+                    return Err(format!(
+                        "E0500: Python FFI call `{}.{}()` is forbidden in `pure`/`sandbox` or `--deny-exec`/`--safe-mode`",
+                        module, function
+                    ));
+                }
                 if !self.python_imports.contains(module) {
                     return Err(format!(
-                        "E0501: Python module `{}` must be imported with `import python {};`",
+                        "E0501: Python module `{}` must be imported with `import py.{};`",
                         module, module
                     ));
                 }
-                if module != "math" {
-                    return Err(format!("E0500: unsupported Python module `{}`", module));
-                }
-                let arity = match function.as_str() {
-                    "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log"
-                    | "log10" | "floor" | "ceil" | "fabs" => 1,
-                    "pow" | "atan2" => 2,
-                    _ => {
+                if module == "math" {
+                    let arity = match function.as_str() {
+                        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp"
+                        | "log" | "log10" | "floor" | "ceil" | "fabs" => 1,
+                        "pow" | "atan2" => 2,
+                        _ => {
+                            return Err(format!(
+                                "E0502: unsupported function `{}.{}()`",
+                                module, function
+                            ))
+                        }
+                    };
+                    if args.len() != arity {
                         return Err(format!(
-                            "E0502: unsupported function `{}.{}()`",
-                            module, function
-                        ))
+                            "E0308: `{}.{}()` expects {} argument(s), but {} were provided",
+                            module,
+                            function,
+                            arity,
+                            args.len()
+                        ));
                     }
-                };
-                if args.len() != arity {
-                    return Err(format!(
-                        "E0308: `{}.{}()` expects {} argument(s), but {} were provided",
-                        module,
-                        function,
-                        arity,
-                        args.len()
-                    ));
                 }
                 for arg in args {
                     let ty = self.check_expr(arg, env, origin)?;
@@ -3910,7 +4466,11 @@ impl Checker {
                         ));
                     }
                 }
-                Ok(Ty::F64)
+                if module == "cmath" {
+                    Ok(Ty::Str)
+                } else {
+                    Ok(Ty::F64)
+                }
             }
             Expr::MethodCall(receiver, method, args) => {
                 let recv_ty = self.check_expr(receiver, env, origin)?;
@@ -4075,9 +4635,14 @@ impl Checker {
                             method
                         )
                     })?;
-                    let var = env
-                        .get(root)
-                        .ok_or_else(|| format!("E0100: undefined variable `{}`", root))?;
+                    if self.in_pure.get() && !env.contains_key(root) {
+                        self.mark_error_span(expr_span(receiver));
+                        return Err(format!(
+                            "E0500: cannot mutate global static list `{}` inside a `pure` function or `sandbox` block",
+                            root
+                        ));
+                    }
+                    let var = self.lookup_var_ro(root, env, origin)?;
                     if !var.mutable {
                         return Err(format!(
                             "E0500: cannot call mutating method on immutable list `{}`; declare it with `let mut`",
@@ -4134,6 +4699,29 @@ impl Checker {
                 self.check_expr_expected(e, env, origin, expected, fn_ret)
             }
             Expr::Call(n, args) => {
+                if self.in_pure.get()
+                    && matches!(
+                        n.as_str(),
+                        "print"
+                            | "println"
+                            | "write"
+                            | "rand_seed"
+                            | "rand_int"
+                            | "rand_float"
+                            | "tensor_randn"
+                            | "fs_read"
+                            | "fs_exists"
+                            | "map_set"
+                            | "map_remove"
+                            | "set_insert"
+                            | "set_remove"
+                    )
+                {
+                    return Err(format!(
+                        "E0500: cannot call impure builtin `{}` inside a `pure` function or `sandbox` block",
+                        n
+                    ));
+                }
                 if n == "assert" {
                     if args.is_empty()
                         || args.len() > 2
@@ -4363,6 +4951,148 @@ impl Checker {
                     }
                     return Ok(Ty::List(Box::new(Ty::F64)));
                 }
+                if matches!(n.as_str(), "tensor_softmax" | "tensor_norm") {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(format!(
+                            "E0402: `{}` expects 1 positional [f64] argument",
+                            n
+                        ));
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    let at = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&f64_list),
+                        fn_ret,
+                    )?;
+                    if at != f64_list {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `{}` expects [f64], got {:?}", n, at));
+                    }
+                    return Ok(f64_list);
+                }
+                if matches!(
+                    n.as_str(),
+                    "tensor_cosine_sim" | "mse_loss" | "cross_entropy"
+                ) {
+                    if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err(format!(
+                            "E0402: `{}` expects 2 positional [f64] arguments",
+                            n
+                        ));
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    for arg in args.iter_mut() {
+                        let at = self.check_expr_expected(
+                            &mut arg.value,
+                            env,
+                            origin,
+                            Some(&f64_list),
+                            fn_ret,
+                        )?;
+                        if at != f64_list {
+                            self.mark_error_span(expr_span(&arg.value));
+                            return Err(format!("E0308: `{}` expects [f64], got {:?}", n, at));
+                        }
+                    }
+                    return Ok(Ty::F64);
+                }
+                if n == "tensor_clip" {
+                    if args.len() != 3 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err(
+                            "E0402: `tensor_clip` expects 3 positional arguments ([f64], f64, f64)"
+                                .into(),
+                        );
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    let at0 = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&f64_list),
+                        fn_ret,
+                    )?;
+                    if at0 != f64_list {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `tensor_clip` expects [f64], got {:?}", at0));
+                    }
+                    for i in 1..3 {
+                        let ati = self.check_expr_expected(
+                            &mut args[i].value,
+                            env,
+                            origin,
+                            Some(&Ty::F64),
+                            fn_ret,
+                        )?;
+                        if ati != Ty::F64 {
+                            self.mark_error_span(expr_span(&args[i].value));
+                            return Err(format!(
+                                "E0308: `tensor_clip` bound expects f64, got {:?}",
+                                ati
+                            ));
+                        }
+                    }
+                    return Ok(f64_list);
+                }
+                if n == "tensor_randn" {
+                    if args.len() != 1 || args[0].name.is_some() || args[0].spread {
+                        return Err(
+                            "E0402: `tensor_randn` expects 1 positional i64 argument".into()
+                        );
+                    }
+                    let at = self.check_expr_expected(
+                        &mut args[0].value,
+                        env,
+                        origin,
+                        Some(&Ty::I64),
+                        fn_ret,
+                    )?;
+                    if at != Ty::I64 {
+                        self.mark_error_span(expr_span(&args[0].value));
+                        return Err(format!("E0308: `tensor_randn` expects i64, got {:?}", at));
+                    }
+                    return Ok(Ty::List(Box::new(Ty::F64)));
+                }
+                if n == "matmul" {
+                    if args.len() != 5 || args.iter().any(|a| a.name.is_some() || a.spread) {
+                        return Err(
+                            "E0402: `matmul` expects 5 positional arguments ([f64], [f64], m: i64, k: i64, n: i64)"
+                                .into(),
+                        );
+                    }
+                    let f64_list = Ty::List(Box::new(Ty::F64));
+                    for i in 0..2 {
+                        let ati = self.check_expr_expected(
+                            &mut args[i].value,
+                            env,
+                            origin,
+                            Some(&f64_list),
+                            fn_ret,
+                        )?;
+                        if ati != f64_list {
+                            self.mark_error_span(expr_span(&args[i].value));
+                            return Err(format!("E0308: `matmul` expects [f64], got {:?}", ati));
+                        }
+                    }
+                    for i in 2..5 {
+                        let ati = self.check_expr_expected(
+                            &mut args[i].value,
+                            env,
+                            origin,
+                            Some(&Ty::I64),
+                            fn_ret,
+                        )?;
+                        if ati != Ty::I64 {
+                            self.mark_error_span(expr_span(&args[i].value));
+                            return Err(format!(
+                                "E0308: `matmul` dimension expects i64, got {:?}",
+                                ati
+                            ));
+                        }
+                    }
+                    return Ok(f64_list);
+                }
                 // Project 41: Math Library
                 if matches!(
                     n.as_str(),
@@ -4471,6 +5201,18 @@ impl Checker {
                     return Ok(Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)));
                 }
                 if n == "fs_write" {
+                    if self.tx_depth.get() > 0 {
+                        return Err(
+                            "E0505: `fs_write` is not allowed inside `transaction` (cannot be rolled back)"
+                                .into(),
+                        );
+                    }
+                    if self.in_pure.get() || self.policy.deny_fs_write || self.policy.safe_mode {
+                        return Err(
+                            "E0500: `fs_write` is forbidden in `pure`/`sandbox` or `--deny-fs-write`/`--safe-mode`"
+                                .into(),
+                        );
+                    }
                     if args.len() != 2 || args.iter().any(|a| a.name.is_some() || a.spread) {
                         return Err(
                             "E0308: `fs_write` expects 2 positional str arguments (path, content)"
@@ -4493,6 +5235,16 @@ impl Checker {
                     return Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::Str)));
                 }
                 if matches!(n.as_str(), "fs_exists" | "fs_remove" | "fs_mkdir") {
+                    if matches!(n.as_str(), "fs_remove" | "fs_mkdir")
+                        && (self.in_pure.get()
+                            || self.policy.deny_fs_write
+                            || self.policy.safe_mode)
+                    {
+                        return Err(format!(
+                            "E0500: `{}` is forbidden in `pure`/`sandbox` or `--deny-fs-write`/`--safe-mode`",
+                            n
+                        ));
+                    }
                     if args.len() != 1 || args[0].name.is_some() || args[0].spread {
                         return Err(format!("E0308: `{}` expects 1 positional str argument", n));
                     }
@@ -4876,6 +5628,20 @@ impl Checker {
                 if !self.is_mod_accessible(n, info.vis, &info.origin, origin) {
                     return Err(format!(
                         "E0301: `{}` is private and cannot be called here",
+                        n
+                    ));
+                }
+                if n == "write_file"
+                    && (self.in_pure.get() || self.policy.deny_fs_write || self.policy.safe_mode)
+                {
+                    return Err(
+                        "E0500: `write_file` is forbidden in `pure`/`sandbox` or `--deny-fs-write`/`--safe-mode`"
+                            .into(),
+                    );
+                }
+                if self.in_pure.get() && !info.is_pure {
+                    return Err(format!(
+                        "E0500: cannot call impure function `{}` inside a `pure` function or `sandbox` block",
                         n
                     ));
                 }

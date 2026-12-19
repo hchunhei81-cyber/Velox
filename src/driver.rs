@@ -42,14 +42,17 @@ use crate::ast::{
     EnumDef, FnDef, ImplDef, Program, StaticDef, StructDef, TestDef, TraitDef, TypeAliasDef, Vis,
 };
 use crate::ffi::{self, FfiFn};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn format_loc_err(file: &str, src: &str, span: Option<crate::lexer::Span>, msg: &str) -> String {
     if let Some(sp) = span {
-        let off = sp.start.min(src.len());
+        let mut off = sp.start.min(src.len());
+        while !src.is_char_boundary(off) {
+            off -= 1;
+        }
         let prefix = &src[..off];
         let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
         let col = prefix
@@ -61,6 +64,22 @@ fn format_loc_err(file: &str, src: &str, span: Option<crate::lexer::Span>, msg: 
     } else {
         format!("{}: {}", file, msg)
     }
+}
+
+fn mask_imports_preserving_offsets(raw: &str) -> String {
+    let mut masked = raw.as_bytes().to_vec();
+    let mut offset = 0usize;
+    for line in raw.split_inclusive('\n') {
+        if line.trim_start().starts_with("import \"") {
+            for byte in &mut masked[offset..offset + line.len()] {
+                if *byte != b'\n' && *byte != b'\r' {
+                    *byte = b' ';
+                }
+            }
+        }
+        offset += line.len();
+    }
+    String::from_utf8(masked).unwrap_or_else(|_| strip_imports(raw))
 }
 
 // Merge declarations from multiple headers before type checking and codegen.
@@ -89,14 +108,31 @@ fn merge_extern_fn(functions: &mut Vec<FnDef>, candidate: FnDef) -> Result<(), S
     Ok(())
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CompileOptions {
+    pub policy: crate::types::SafetyPolicy,
+    pub sanitize: bool,
+    pub debug_info: bool,
+    pub protect: bool,
+    pub keep_c: bool,
+}
+
 pub fn check(src_path: &str) -> Result<(), String> {
+    check_with_options(src_path, CompileOptions::default())
+}
+
+pub fn check_with_options(src_path: &str, opts: CompileOptions) -> Result<(), String> {
     let mut visited = HashSet::new();
     let mut active = HashSet::new();
     let (vx_files, h_files) = collect_files(Path::new(src_path), &mut visited, &mut active)?;
-    check_and_emit_c(&vx_files, &h_files).map(|_| ())
+    check_and_emit_c_mode(&vx_files, &h_files, false, opts.policy).map(|_| ())
 }
 
 pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
+    compile_with_options(src_path, out, CompileOptions::default())
+}
+
+pub fn compile_with_options(src_path: &str, out: &str, opts: CompileOptions) -> Result<(), String> {
     let output_path = Path::new(out);
 
     let mut visited = HashSet::new();
@@ -121,7 +157,8 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
             .map_err(|e| format!("failed to remove previous output `{}`: {}", out, e))?;
     }
 
-    let (prog, c) = check_and_emit_c(&vx_files, &h_files)?;
+    let (prog, c) =
+        check_and_emit_c_mode_opts(&vx_files, &h_files, false, opts.policy, opts.protect)?;
 
     // 5. Generate C source and compile it
     let cfile = format!("{}.c", out);
@@ -129,7 +166,22 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
 
     let openmp = has_openmp();
     let mut cmd = Command::new("clang");
-    cmd.arg("-O2");
+    if opts.protect {
+        cmd.args(["-O3", "-fvisibility=hidden", "-fno-ident"]);
+        #[cfg(target_os = "linux")]
+        cmd.arg("-fno-asynchronous-unwind-tables");
+    } else if opts.debug_info && !opts.sanitize {
+        cmd.args(["-O0", "-g"]);
+    } else {
+        cmd.arg("-O2");
+    }
+    if opts.sanitize {
+        cmd.args([
+            "-g",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+        ]);
+    }
     if !prog.python_imports.is_empty() {
         add_python_link_flags(&mut cmd)?;
     }
@@ -153,7 +205,89 @@ pub fn compile(src_path: &str, out: &str) -> Result<(), String> {
     if !status.success() {
         return Err(format!("clang compilation failed: {}", cfile));
     }
+    if opts.protect {
+        let mut strip_cmd = Command::new("strip");
+        #[cfg(target_os = "macos")]
+        strip_cmd.arg("-x");
+        #[cfg(not(target_os = "macos"))]
+        strip_cmd.arg("--strip-unneeded");
+        let _ = strip_cmd.arg(out).status();
+        if !opts.keep_c {
+            let _ = fs::remove_file(&cfile);
+        }
+    }
     Ok(())
+}
+
+pub fn symbols_json(src_path: &str) -> Result<String, String> {
+    let mut visited = HashSet::new();
+    let mut active = HashSet::new();
+    let (vx_files, h_files) = collect_files(Path::new(src_path), &mut visited, &mut active)?;
+
+    let mut files_meta = Vec::new();
+    let mut fn_list = Vec::new();
+    let mut struct_list = Vec::new();
+    let mut enum_list = Vec::new();
+    let mut static_list = Vec::new();
+
+    for f in &vx_files {
+        let raw = fs::read_to_string(f)
+            .map_err(|e| format!("E0200: cannot read `{}`: {}", f.display(), e))?;
+        let masked = mask_imports_preserving_offsets(&raw);
+        let origin = f.to_string_lossy().to_string();
+        let toks = crate::lexer::Lexer::new(&masked)
+            .tokenize_spanned()
+            .map_err(|e| format_loc_err(&origin, &raw, Some(e.span), &e.message))?;
+        let prog = crate::parser::Parser::new_spanned(toks)
+            .program_with_span()
+            .map_err(|(m, sp)| format_loc_err(&origin, &raw, Some(sp), &m))?;
+        files_meta.push(origin.clone());
+        for fd in &prog.fns {
+            fn_list.push(serde_json::json!({
+                "name": fd.name,
+                "file": origin,
+                "pure": fd.is_pure,
+                "cached": fd.cached,
+                "params": fd.params.iter().map(|(n, t)| format!("{}: {:?}", n, t)).collect::<Vec<_>>(),
+                "ret": format!("{:?}", fd.ret),
+                "requires_count": fd.requires.len(),
+                "ensures_count": fd.ensures.len(),
+            }));
+        }
+        for sd in &prog.structs {
+            struct_list.push(serde_json::json!({
+                "name": sd.name,
+                "file": origin,
+                "fields": sd.fields.iter().map(|(n, t)| format!("{}: {:?}", n, t)).collect::<Vec<_>>(),
+            }));
+        }
+        for en in &prog.enums {
+            enum_list.push(serde_json::json!({
+                "name": en.name,
+                "file": origin,
+                "variants": en.variants.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
+            }));
+        }
+        for st in &prog.statics {
+            static_list.push(serde_json::json!({
+                "name": st.name,
+                "file": origin,
+                "mutable": st.mut_,
+            }));
+        }
+    }
+
+    let payload = serde_json::json!({
+        "entry": src_path,
+        "files": files_meta,
+        "headers": h_files.iter().map(|h| h.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "functions": fn_list,
+        "structs": struct_list,
+        "enums": enum_list,
+        "statics": static_list,
+    });
+    serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("failed to serialize symbols: {}", e))
 }
 
 pub fn compile_tests(src_path: &str, out: &str) -> Result<(), String> {
@@ -161,7 +295,12 @@ pub fn compile_tests(src_path: &str, out: &str) -> Result<(), String> {
     let mut active = HashSet::new();
     let (vx_files, h_files) = collect_files(Path::new(src_path), &mut visited, &mut active)?;
 
-    let (prog, c) = check_and_emit_c_mode(&vx_files, &h_files, true)?;
+    let (prog, c) = check_and_emit_c_mode(
+        &vx_files,
+        &h_files,
+        true,
+        crate::types::SafetyPolicy::default(),
+    )?;
     let cfile = format!("{}.c", out);
     fs::write(&cfile, &c).map_err(|e| format!("cannot write {}: {}", cfile, e))?;
 
@@ -217,13 +356,29 @@ fn check_and_emit_c(
     vx_files: &[PathBuf],
     h_files: &[PathBuf],
 ) -> Result<(Program, String), String> {
-    check_and_emit_c_mode(vx_files, h_files, false)
+    check_and_emit_c_mode(
+        vx_files,
+        h_files,
+        false,
+        crate::types::SafetyPolicy::default(),
+    )
 }
 
 fn check_and_emit_c_mode(
     vx_files: &[PathBuf],
     h_files: &[PathBuf],
     test_mode: bool,
+    policy: crate::types::SafetyPolicy,
+) -> Result<(Program, String), String> {
+    check_and_emit_c_mode_opts(vx_files, h_files, test_mode, policy, false)
+}
+
+fn check_and_emit_c_mode_opts(
+    vx_files: &[PathBuf],
+    h_files: &[PathBuf],
+    test_mode: bool,
+    policy: crate::types::SafetyPolicy,
+    protect: bool,
 ) -> Result<(Program, String), String> {
     let mut vx_fns = Vec::new();
     let mut vx_structs: Vec<StructDef> = Vec::new();
@@ -234,28 +389,22 @@ fn check_and_emit_c_mode(
     let mut vx_statics: Vec<StaticDef> = Vec::new();
     let mut vx_tests: Vec<TestDef> = Vec::new();
     let mut python_imports = Vec::new();
-    let mut first_src: Option<(String, String)> = None;
+    let mut std_imports = Vec::new();
+    let mut file_sources: HashMap<String, String> = HashMap::new();
+    let mut main_src: Option<(String, String)> = None;
     for f in vx_files {
         let raw = fs::read_to_string(f)
             .map_err(|e| format!("E0200: cannot read `{}`: {}", f.display(), e))?;
-        let stripped = strip_using(&raw);
-        if first_src.is_none() {
-            first_src = Some((f.display().to_string(), stripped.clone()));
-        }
-        let toks = crate::lexer::Lexer::new(&stripped)
+        let masked = mask_imports_preserving_offsets(&raw);
+        let origin = f.to_string_lossy().to_string();
+        file_sources.insert(origin.clone(), raw.clone());
+        main_src = Some((origin.clone(), raw.clone()));
+        let toks = crate::lexer::Lexer::new(&masked)
             .tokenize_spanned()
-            .map_err(|e| {
-                format_loc_err(
-                    &f.display().to_string(),
-                    &stripped,
-                    Some(e.span),
-                    &e.message,
-                )
-            })?;
+            .map_err(|e| format_loc_err(&origin, &raw, Some(e.span), &e.message))?;
         let mut prog = crate::parser::Parser::new_spanned(toks)
             .program_with_span()
-            .map_err(|(m, sp)| format_loc_err(&f.display().to_string(), &stripped, Some(sp), &m))?;
-        let origin = f.to_string_lossy().to_string();
+            .map_err(|(m, sp)| format_loc_err(&origin, &raw, Some(sp), &m))?;
         for fd in &mut prog.fns {
             fd.origin = origin.clone();
             fd.is_extern = false;
@@ -286,6 +435,11 @@ fn check_and_emit_c_mode(
             t.origin = origin.clone();
         }
         python_imports.extend(prog.python_imports);
+        for m in prog.std_imports {
+            if !std_imports.contains(&m) {
+                std_imports.push(m);
+            }
+        }
         vx_fns.extend(prog.fns);
         vx_structs.extend(prog.structs);
         vx_type_aliases.extend(prog.type_aliases);
@@ -309,6 +463,9 @@ fn check_and_emit_c_mode(
                     origin: h.to_string_lossy().to_string(),
                     is_extern: true,
                     cached: false,
+                    is_pure: false,
+                    requires: Vec::new(),
+                    ensures: Vec::new(),
                     type_params: Vec::new(),
                     params: f
                         .params
@@ -335,8 +492,10 @@ fn check_and_emit_c_mode(
         statics: vx_statics,
         tests: vx_tests,
         python_imports,
+        std_imports,
     };
-    let mut checker = crate::types::Checker::new();
+    let foreign_inherit_env = policy.foreign_inherit_env;
+    let mut checker = crate::types::Checker::new().with_policy(policy);
     for f in &extern_fns {
         checker.register_extern(
             &f.name,
@@ -345,7 +504,17 @@ fn check_and_emit_c_mode(
         )?;
     }
     if let Err(msg) = checker.check_program(&mut prog) {
-        if let Some((ref fname, ref fsrc)) = first_src {
+        if let Some(err_origin) = checker.last_error_origin() {
+            if let Some(fsrc) = file_sources.get(&err_origin) {
+                return Err(format_loc_err(
+                    &err_origin,
+                    fsrc,
+                    checker.last_error_span(),
+                    &msg,
+                ));
+            }
+        }
+        if let Some((ref fname, ref fsrc)) = main_src {
             return Err(format_loc_err(fname, fsrc, checker.last_error_span(), &msg));
         }
         return Err(msg);
@@ -364,143 +533,66 @@ fn check_and_emit_c_mode(
         statics: prog.statics,
         tests: prog.tests,
         python_imports: prog.python_imports,
+        std_imports: prog.std_imports,
     };
     let c = if test_mode {
-        crate::codegen::c::CEmitter::new().emit_tests(&prog)?
+        crate::codegen::c::CEmitter::new()
+            .with_foreign_inherit_env(foreign_inherit_env)
+            .with_protect(protect)
+            .emit_tests(&prog)?
     } else {
-        crate::codegen::c::CEmitter::new().emit(&prog)?
+        crate::codegen::c::CEmitter::new()
+            .with_foreign_inherit_env(foreign_inherit_env)
+            .with_protect(protect)
+            .emit(&prog)?
     };
     Ok((prog, c))
 }
 
-/// --py mode: generate _<stem>.dylib and <stem>.py
+/// --py mode: generate _<stem>.<dylib|so> and <stem>.py
 pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
     let mut visited = HashSet::new();
     let mut active = HashSet::new();
     let (vx_files, h_files) = collect_files(Path::new(src_path), &mut visited, &mut active)?;
 
-    let mut vx_fns = Vec::new();
-    let mut vx_structs: Vec<StructDef> = Vec::new();
-    let mut vx_enums: Vec<EnumDef> = Vec::new();
-    let mut python_imports = Vec::new();
-    let mut exports: Vec<FfiFn> = Vec::new();
-    for f in &vx_files {
-        let raw = fs::read_to_string(f).map_err(|e| format!("E0200: {}", e))?;
-        let stripped = strip_using(&raw);
-        let toks = crate::lexer::Lexer::new(&stripped)
-            .tokenize_spanned()
-            .map_err(|e| {
-                format_loc_err(
-                    &f.display().to_string(),
-                    &stripped,
-                    Some(e.span),
-                    &e.message,
-                )
-            })?;
-        let mut prog = crate::parser::Parser::new_spanned(toks)
-            .program_with_span()
-            .map_err(|(m, sp)| format_loc_err(&f.display().to_string(), &stripped, Some(sp), &m))?;
-        let origin = f.to_string_lossy().to_string();
-        for fd in &mut prog.fns {
-            fd.origin = origin.clone();
-            fd.is_extern = false;
-            if fd.vis == Vis::Export {
-                if fd
-                    .params
-                    .iter()
-                    .any(|(_, t)| matches!(t, crate::ast::Ty::Struct(_)))
-                    || matches!(&fd.ret, crate::ast::Ty::Struct(_))
-                {
-                    return Err(format!(
-                        "E0501: --py does not yet support exporting functions that use struct ABI `{}`",
-                        fd.name
-                    ));
-                }
-                exports.push(FfiFn {
-                    name: fd.name.clone(),
-                    params: fd.params.iter().map(|(_, t)| t.clone()).collect(),
-                    ret: fd.ret.clone(),
-                });
-            }
-        }
-        for sd in &mut prog.structs {
-            sd.origin = origin.clone();
-        }
-        for en in &mut prog.enums {
-            en.origin = origin.clone();
-        }
-        python_imports.extend(prog.python_imports);
-        vx_fns.extend(prog.fns);
-        vx_structs.extend(prog.structs);
-        vx_enums.extend(prog.enums);
-    }
-
-    let mut extern_fns: Vec<FnDef> = Vec::new();
-    for h in &h_files {
-        let raw = ffi::extract_functions(h)?;
-        for f in raw {
-            merge_extern_fn(
-                &mut extern_fns,
-                FnDef {
-                    name: f.name,
-                    vis: Vis::Export,
-                    origin: h.to_string_lossy().to_string(),
-                    is_extern: true,
-                    cached: false,
-                    type_params: Vec::new(),
-                    params: f
-                        .params
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| (format!("a{}", i), t.clone()))
-                        .collect(),
-                    default_params: vec![None; f.params.len()],
-                    ret: f.ret,
-                    body: Vec::new(),
-                },
-            )?;
-        }
-    }
-
-    if !python_imports.is_empty() {
+    let (prog, c) = check_and_emit_c(&vx_files, &h_files)?;
+    if !prog.python_imports.is_empty() {
         return Err("E0503: Python imports are not supported in `--py` mode yet".into());
     }
 
-    let mut prog = Program {
-        fns: vx_fns,
-        structs: vx_structs,
-        type_aliases: Vec::new(),
-        traits: Vec::new(),
-        impls: Vec::new(),
-        enums: Vec::new(),
-        statics: Vec::new(),
-        tests: Vec::new(),
-        python_imports,
-    };
-    let mut checker = crate::types::Checker::new();
-    for f in &extern_fns {
-        checker.register_extern(
-            &f.name,
-            f.params.iter().map(|(_, t)| t.clone()).collect(),
-            f.ret.clone(),
-        )?;
+    let mut exports: Vec<FfiFn> = Vec::new();
+    for fd in &prog.fns {
+        if !fd.is_extern && fd.vis == Vis::Export {
+            if fd.params.iter().any(|(_, t)| {
+                !matches!(
+                    t,
+                    crate::ast::Ty::I64
+                        | crate::ast::Ty::F64
+                        | crate::ast::Ty::Bool
+                        | crate::ast::Ty::Str
+                        | crate::ast::Ty::List(_)
+                )
+            }) || !matches!(
+                &fd.ret,
+                crate::ast::Ty::Void
+                    | crate::ast::Ty::I64
+                    | crate::ast::Ty::F64
+                    | crate::ast::Ty::Bool
+                    | crate::ast::Ty::Str
+                    | crate::ast::Ty::List(_)
+            ) {
+                return Err(format!(
+                    "E0501: --py does not yet support exporting functions that use struct/composite ABI `{}`",
+                    fd.name
+                ));
+            }
+            exports.push(FfiFn {
+                name: fd.name.clone(),
+                params: fd.params.iter().map(|(_, t)| t.clone()).collect(),
+                ret: fd.ret.clone(),
+            });
+        }
     }
-    checker.check_program(&mut prog)?;
-
-    let mut all = extern_fns;
-    all.extend(prog.fns);
-    let prog = Program {
-        fns: all,
-        structs: prog.structs,
-        type_aliases: prog.type_aliases,
-        traits: prog.traits,
-        impls: prog.impls,
-        enums: prog.enums,
-        statics: prog.statics,
-        tests: prog.tests,
-        python_imports: prog.python_imports,
-    };
-    let c = crate::codegen::c::CEmitter::new().emit(&prog)?;
 
     if exports.is_empty() {
         return Err("E0500: --py mode requires at least one `export fn`".into());
@@ -510,7 +602,14 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| "invalid filename".to_string())?;
-    let libname = format!("_{}.dylib", stem);
+    let ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else if cfg!(target_os = "windows") {
+        "dll"
+    } else {
+        "so"
+    };
+    let libname = format!("_{}.{}", stem, ext);
     let cfile_path = Path::new(out_dir).join(format!("{}.c", stem));
     let libpath = Path::new(out_dir).join(&libname);
     let pypath = Path::new(out_dir).join(format!("{}.py", stem));
@@ -547,9 +646,9 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn strip_using(src: &str) -> String {
+fn strip_imports(src: &str) -> String {
     src.lines()
-        .filter(|l| !l.trim_start().starts_with("using \""))
+        .filter(|l| !l.trim_start().starts_with("import \""))
         .map(|l| format!("{}\n", l))
         .collect()
 }
@@ -584,10 +683,10 @@ fn collect_files(
     let mut h = Vec::new();
     for line in src.lines() {
         let t = line.trim();
-        if let Some(rest) = t.strip_prefix("using \"") {
+        if let Some(rest) = t.strip_prefix("import \"") {
             let dep = match rest.find('"') {
                 Some(i) => &rest[..i],
-                None => return Err(format!("malformed using directive: {}", line)),
+                None => return Err(format!("malformed import directive: {}", line)),
             };
             let dep_path = dir.join(dep);
             if dep.ends_with(".h") {
@@ -656,6 +755,9 @@ mod tests {
             origin: origin.into(),
             is_extern: true,
             cached: false,
+            is_pure: false,
+            requires: Vec::new(),
+            ensures: Vec::new(),
             type_params: Vec::new(),
             params: params
                 .iter()
@@ -745,7 +847,7 @@ mod dependency_regression_tests {
         .unwrap();
         fs::write(
             &main,
-            "using \"math.vx\";\nusing \"math.vx\";\nfn main() {}\n",
+            "import \"math.vx\";\nimport \"math.vx\";\nfn main() {}\n",
         )
         .unwrap();
 
@@ -764,8 +866,8 @@ mod dependency_regression_tests {
         let a = dir.join("a.vx");
         let b = dir.join("b.vx");
 
-        fs::write(&a, "using \"b.vx\";\nfn main() {}\n").unwrap();
-        fs::write(&b, "using \"a.vx\";\n").unwrap();
+        fs::write(&a, "import \"b.vx\";\nfn main() {}\n").unwrap();
+        fs::write(&b, "import \"a.vx\";\n").unwrap();
 
         let result = collect_files(&a, &mut HashSet::new(), &mut HashSet::new());
 
