@@ -4536,28 +4536,6 @@ impl Checker {
                         module, module
                     ));
                 }
-                if module == "math" {
-                    let arity = match function.as_str() {
-                        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp"
-                        | "log" | "log10" | "floor" | "ceil" | "fabs" => 1,
-                        "pow" | "atan2" => 2,
-                        _ => {
-                            return Err(format!(
-                                "E0502: unsupported function `{}.{}()`",
-                                module, function
-                            ))
-                        }
-                    };
-                    if args.len() != arity {
-                        return Err(format!(
-                            "E0308: `{}.{}()` expects {} argument(s), but {} were provided",
-                            module,
-                            function,
-                            arity,
-                            args.len()
-                        ));
-                    }
-                }
                 for arg in args {
                     let ty = self.check_expr(arg, env, origin)?;
                     if !matches!(ty, Ty::I64 | Ty::F64) {

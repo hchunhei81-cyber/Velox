@@ -6,11 +6,13 @@ pub mod docgen;
 pub mod driver;
 pub mod ffi;
 pub mod fmt;
+pub mod ir;
 pub mod lexer;
 pub mod parser;
 pub mod pkg;
 pub mod python;
 pub mod types;
+pub mod vm;
 
 use lexer::Span;
 
