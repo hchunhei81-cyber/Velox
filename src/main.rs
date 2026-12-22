@@ -19,6 +19,7 @@ fn main() {
         println!("  veloxc doc <file.vx> [-o <out.md>]");
         println!("  veloxc --emit-ir <file.vx>");
         println!("  veloxc --backend=vm <file.vx>");
+        println!("  veloxc --backend=cranelift <file.vx>  (requires --features native)");
         println!("  veloxc --explain <ERROR_CODE>");
         println!("  veloxc --version");
         return;
@@ -98,6 +99,56 @@ fn main() {
             process::exit(1);
         }
         return;
+    }
+    if args.len() >= 3 && args[1] == "--backend=cranelift" {
+        #[cfg(feature = "native")]
+        {
+            let src = match fs::read_to_string(&args[2]) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: failed to read `{}`: {}", args[2], e);
+                    process::exit(1);
+                }
+            };
+            let tokens = match veloxc::lexer::Lexer::new(&src).tokenize_spanned() {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("error: {}", e.message);
+                    process::exit(1);
+                }
+            };
+            let prog = match veloxc::parser::Parser::new_spanned(tokens).program_with_span() {
+                Ok(p) => p,
+                Err((m, _)) => {
+                    eprintln!("error: {}", m);
+                    process::exit(1);
+                }
+            };
+            let mut checker = veloxc::types::Checker::new();
+            if let Err(e) = checker.check(&prog) {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
+            let ir = match veloxc::ir::lower_program(&prog) {
+                Ok(ir) => ir,
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    process::exit(1);
+                }
+            };
+            if let Err(e) = veloxc::codegen::cranelift::run_jit(&ir) {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        #[cfg(not(feature = "native"))]
+        {
+            eprintln!(
+                "error: `--backend=cranelift` requires building veloxc with `--features native`"
+            );
+            process::exit(1);
+        }
     }
     if args.len() >= 2 && args[1] == "--version" {
         println!("veloxc {}", env!("CARGO_PKG_VERSION"));

@@ -85,3 +85,40 @@ fn cli_emit_ir_and_backend_vm_work() {
     assert_eq!(String::from_utf8_lossy(&vm_out.stdout), "42\n");
     let _ = std::fs::remove_file(path);
 }
+
+#[cfg(feature = "native")]
+#[test]
+fn cranelift_jit_executes_fib_and_loops_natively_without_clang() {
+    let path = "/tmp/velox_cranelift_cli_smoke.vx";
+    let src = r#"
+fn fib(n: i64) -> i64 {
+    if n <= 1 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() -> void {
+    let mut sum: i64 = 0;
+    for i in 1..=10 {
+        sum = sum + i;
+    }
+    println(sum);
+    println(fib(10));
+    println(sum == 55);
+}
+"#;
+    std::fs::write(path, src).unwrap();
+    let bin = env!("CARGO_BIN_EXE_veloxc");
+    let out = Command::new(bin)
+        .args(["--backend=cranelift", path])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "55\n55\ntrue\n");
+    let _ = std::fs::remove_file(path);
+}

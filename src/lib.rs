@@ -1,6 +1,8 @@
 pub mod ast;
 pub mod codegen {
     pub mod c;
+    #[cfg(feature = "native")]
+    pub mod cranelift;
 }
 pub mod docgen;
 pub mod driver;
