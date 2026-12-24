@@ -138,8 +138,11 @@ static __attribute__((unused)) bool vx_path_is_rel(velox_str p) { return !p || p
 static __attribute__((unused)) bool vx_path_has_ext(velox_str p, velox_str ext) {
     if (!p || !ext) return false;
     if (ext[0] == '.') ext++;
-    velox_str e = vx_path_ext(p);
-    return strcmp(e, ext) == 0;
+    const char *base = strrchr(p, '/');
+    base = base ? base + 1 : p;
+    const char *dot = strrchr(base, '.');
+    if (!dot || dot == base) return *ext == '\0';
+    return strcmp(dot + 1, ext) == 0;
 }
 static __attribute__((unused)) velox_str vx_path_normalize(velox_str p) {
     if (!p || !*p) return ".";
@@ -149,6 +152,10 @@ static __attribute__((unused)) velox_str vx_path_normalize(velox_str p) {
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
         if (p[i] == '/' && o > 0 && r[o - 1] == '/') continue;
+        if (p[i] == '.' && i + 1 < n && p[i + 1] == '/' && (o == 0 || r[o - 1] == '/')) {
+            i++;
+            continue;
+        }
         r[o++] = p[i];
     }
     while (o > 1 && r[o - 1] == '/') o--;
@@ -237,7 +244,20 @@ static __attribute__((unused)) bool vx_base64_is_valid(velox_str s) {
     return true;
 }
 static __attribute__((unused)) int64_t vx_base64_encoded_len(int64_t n) { return n <= 0 ? 0 : ((n + 2) / 3) * 4; }
-static __attribute__((unused)) int64_t vx_base64_decoded_len(velox_str s) { return (int64_t)strlen(vx_base64_decode(s)); }
+static __attribute__((unused)) int64_t vx_base64_decoded_len(velox_str s) {
+    if (!s || !*s) return 0;
+    size_t n = strlen(s);
+    int64_t o = 0;
+    int bits = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '=' || isspace(c)) continue;
+        if (vx_b64_val(c) < 0) break;
+        bits += 6;
+        if (bits >= 8) { bits -= 8; o++; }
+    }
+    return o;
+}
 static __attribute__((unused)) velox_str vx_hex_encode(velox_str s) {
     if (!s) return "";
     static const char hx[] = "0123456789abcdef";
@@ -299,6 +319,10 @@ static __attribute__((unused)) velox_str vx_url_host(velox_str u) {
     if (!u) return "";
     const char *p = strstr(u, "://");
     p = p ? p + 3 : u;
+    if (*p == '[') {
+        const char *end = strchr(p, ']');
+        if (end) return vx_str_dup_n(p, (size_t)(end - p + 1));
+    }
     const char *end = p;
     while (*end && *end != '/' && *end != '?' && *end != '#' && *end != ':') end++;
     return vx_str_dup_n(p, (size_t)(end - p));
@@ -308,7 +332,12 @@ static __attribute__((unused)) int64_t vx_url_port(velox_str u) {
     const char *p = strstr(u, "://");
     bool is_https = p && (size_t)(p - u) == 5 && strncmp(u, "https", 5) == 0;
     p = p ? p + 3 : u;
-    while (*p && *p != '/' && *p != '?' && *p != ':') p++;
+    if (*p == '[') {
+        while (*p && *p != ']' && *p != '/' && *p != '?' && *p != '#') p++;
+        if (*p == ']') p++;
+    } else {
+        while (*p && *p != '/' && *p != '?' && *p != '#' && *p != ':') p++;
+    }
     if (*p == ':') return strtoll(p + 1, NULL, 10);
     return is_https ? 443 : 80;
 }
@@ -461,10 +490,16 @@ static __attribute__((unused)) bool vx_crypto_is_hex(velox_str s) {
     return true;
 }
 static __attribute__((unused)) int64_t vx_crypto_rand_u64(void) {
+    uint64_t x = 0;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    arc4random_buf(&x, sizeof(x));
+#else
     static _Atomic uint64_t seed = 0;
-    uint64_t x = (uint64_t)time(NULL) ^ ((uint64_t)rand() << 32) ^ (atomic_fetch_add(&seed, 1ULL) * 0x9E3779B97F4A7C15ULL) ^ (uint64_t)clock();
+    x = (uint64_t)time(NULL) ^ (atomic_fetch_add(&seed, 1ULL) * 0x9E3779B97F4A7C15ULL) ^ (uint64_t)clock();
     x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
-    return (int64_t)(x * 2685821657736338717ULL);
+    x *= 2685821657736338717ULL;
+#endif
+    return (int64_t)x;
 }
 
 /* === std.regex === */

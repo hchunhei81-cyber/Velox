@@ -85,7 +85,17 @@ pub fn list_dependencies(dir: &Path) -> Result<Vec<(String, String)>, String> {
         }
         if in_deps && !trimmed.is_empty() && !trimmed.starts_with('#') {
             if let Some((k, v)) = trimmed.split_once('=') {
-                deps.push((k.trim().to_string(), v.trim().trim_matches('"').to_string()));
+                let mut val = v.trim();
+                if let Some(rest) = val.strip_prefix('"') {
+                    if let Some(end) = rest.find('"') {
+                        val = &rest[..end];
+                    } else {
+                        val = rest;
+                    }
+                } else if let Some((before_comment, _)) = val.split_once('#') {
+                    val = before_comment.trim();
+                }
+                deps.push((k.trim().to_string(), val.to_string()));
             }
         }
     }

@@ -613,7 +613,9 @@ static int64_t velox_i64_shr(int64_t a, int64_t b) {
 static double velox_py_call_f64(const char *module_name,
                                 const char *function_name,
                                 int argc,
-                                double *argv) {
+                                const char *arg_kinds,
+                                double *argv_f,
+                                int64_t *argv_i) {
     if (!Py_IsInitialized()) {
         Py_Initialize();
         PyEval_SaveThread();
@@ -642,7 +644,9 @@ static double velox_py_call_f64(const char *module_name,
         exit(EXIT_FAILURE);
     }
     for (int i = 0; i < argc; ++i) {
-        PyObject *value = PyFloat_FromDouble(argv[i]);
+        PyObject *value = (arg_kinds && arg_kinds[i] == 'i')
+            ? PyLong_FromLongLong((long long)argv_i[i])
+            : PyFloat_FromDouble(argv_f[i]);
         if (!value) {
             PyErr_Print();
             Py_DECREF(args);
@@ -687,7 +691,9 @@ static double velox_py_call_f64(const char *module_name,
 static const char *velox_py_call_str(const char *module_name,
                                      const char *function_name,
                                      int argc,
-                                     double *argv) {
+                                     const char *arg_kinds,
+                                     double *argv_f,
+                                     int64_t *argv_i) {
     if (!Py_IsInitialized()) {
         Py_Initialize();
         PyEval_SaveThread();
@@ -716,7 +722,9 @@ static const char *velox_py_call_str(const char *module_name,
         exit(EXIT_FAILURE);
     }
     for (int i = 0; i < argc; ++i) {
-        PyObject *value = PyFloat_FromDouble(argv[i]);
+        PyObject *value = (arg_kinds && arg_kinds[i] == 'i')
+            ? PyLong_FromLongLong((long long)argv_i[i])
+            : PyFloat_FromDouble(argv_f[i]);
         if (!value) {
             PyErr_Print();
             Py_DECREF(args);
@@ -910,7 +918,7 @@ static const char *velox_py_call_str(const char *module_name,
                         }
                         Ty::Task(inner) => {
                             self.out.push_str(&format!(
-                                "typedef struct {} {{\n  pthread_t tid;\n",
+                                "typedef struct {} {{\n  pthread_t tid;\n  _Atomic int joined;\n",
                                 cname
                             ));
                             if **inner != Ty::Void {
@@ -1119,7 +1127,9 @@ static const char *velox_py_call_str(const char *module_name,
                 self.out.push_str("}\n");
                 if use_memo {
                     let ret_c = c_ty(&f.ret);
-                    let mut statics = String::from("  static int _init[256];\n");
+                    let mut statics = String::from(
+                        "  static pthread_mutex_t _memo_mu = PTHREAD_MUTEX_INITIALIZER;\n  static int _init[256];\n",
+                    );
                     let mut prep = String::from("  uint64_t _h = 14695981039346656037ULL;\n");
                     let mut eqs = Vec::new();
                     let mut stores = Vec::new();
@@ -1168,7 +1178,11 @@ static const char *velox_py_call_str(const char *module_name,
                         }
                     }
                     statics.push_str(&format!("  static {ret_c} _v[256];\n"));
-                    let eq_cond = eqs.join(" && ");
+                    let eq_cond = if eqs.is_empty() {
+                        "1".to_string()
+                    } else {
+                        eqs.join(" && ")
+                    };
                     let store_stmts = stores.join(" ");
                     let call_list = call_args.join(", ");
                     let sig = params.join(", ");
@@ -1177,25 +1191,25 @@ static const char *velox_py_call_str(const char *module_name,
                         match f.ret {
                             Ty::I64 => (
                                 format!(
-                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ long long _dv = 0; if (fscanf(_mf, \"%lld\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = (int64_t)_dv; return _v[_idx]; }} fclose(_mf); }}\n"
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ long long _dv = 0; if (fscanf(_mf, \"%lld\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = (int64_t)_dv; pthread_mutex_unlock(&_memo_mu); return _v[_idx]; }} fclose(_mf); }}\n"
                                 ),
                                 "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms) { fprintf(_ms, \"%lld\\n\", (long long)_res); fclose(_ms); }\n".to_string(),
                             ),
                             Ty::F64 => (
                                 format!(
-                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ double _dv = 0.0; if (fscanf(_mf, \"%lf\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = _dv; return _v[_idx]; }} fclose(_mf); }}\n"
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ double _dv = 0.0; if (fscanf(_mf, \"%lf\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = _dv; pthread_mutex_unlock(&_memo_mu); return _v[_idx]; }} fclose(_mf); }}\n"
                                 ),
                                 "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms) { fprintf(_ms, \"%.17g\\n\", _res); fclose(_ms); }\n".to_string(),
                             ),
                             Ty::Bool => (
                                 format!(
-                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ int _dv = 0; if (fscanf(_mf, \"%d\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = (_dv != 0); return _v[_idx]; }} fclose(_mf); }}\n"
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ int _dv = 0; if (fscanf(_mf, \"%d\", &_dv) == 1) {{ fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = (_dv != 0); pthread_mutex_unlock(&_memo_mu); return _v[_idx]; }} fclose(_mf); }}\n"
                                 ),
                                 "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms) { fprintf(_ms, \"%d\\n\", _res ? 1 : 0); fclose(_ms); }\n".to_string(),
                             ),
                             Ty::Str => (
                                 format!(
-                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ if (fseek(_mf, 0, SEEK_END) == 0) {{ long _msz = ftell(_mf); if (_msz >= 0 && fseek(_mf, 0, SEEK_SET) == 0) {{ char *_mbuf = (char *)malloc((size_t)_msz + 1); if (_mbuf) {{ size_t _mn = fread(_mbuf, 1, (size_t)_msz, _mf); _mbuf[_mn] = '\\0'; fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = _mbuf; return _v[_idx]; }} }} }} fclose(_mf); }}\n"
+                                    "  char _mpath[256]; snprintf(_mpath, sizeof(_mpath), \"/tmp/velox_memo_{fn_esc}_%016llx.val\", (unsigned long long)_h);\n  FILE *_mf = velox_memo_fresh(_mpath) ? fopen(_mpath, \"rb\") : NULL; if (_mf) {{ if (fseek(_mf, 0, SEEK_END) == 0) {{ long _msz = ftell(_mf); if (_msz >= 0 && fseek(_mf, 0, SEEK_SET) == 0) {{ char *_mbuf = (char *)malloc((size_t)_msz + 1); if (_mbuf) {{ size_t _mn = fread(_mbuf, 1, (size_t)_msz, _mf); _mbuf[_mn] = '\\0'; fclose(_mf); _init[_idx] = 1; {store_stmts} _v[_idx] = _mbuf; pthread_mutex_unlock(&_memo_mu); return _v[_idx]; }} }} }} fclose(_mf); }}\n"
                                 ),
                                 "  FILE *_ms = fopen(_mpath, \"wb\"); if (_ms && _res) { fwrite(_res, 1, strlen(_res), _ms); fclose(_ms); } else if (_ms) { fclose(_ms); }\n".to_string(),
                             ),
@@ -1205,7 +1219,7 @@ static const char *velox_py_call_str(const char *module_name,
                         (String::new(), String::new())
                     };
                     self.out.push_str(&format!(
-                        "{ret_c} {fn_c_name}({sig}) {{\n{statics}{prep}  uint64_t _idx = _h & 255ULL;\n  if (_init[_idx] && {eq_cond}) return _v[_idx];\n{disk_load}  {ret_c} _res = {impl_name}({call_list});\n  _init[_idx] = 1; {store_stmts} _v[_idx] = _res;\n{disk_save}  return _res;\n}}\n"
+                        "{ret_c} {fn_c_name}({sig}) {{\n{statics}{prep}  uint64_t _idx = _h & 255ULL;\n  pthread_mutex_lock(&_memo_mu);\n  if (_init[_idx] && {eq_cond}) {{ {ret_c} _hit = _v[_idx]; pthread_mutex_unlock(&_memo_mu); return _hit; }}\n{disk_load}  pthread_mutex_unlock(&_memo_mu);\n  {ret_c} _res = {impl_name}({call_list});\n  pthread_mutex_lock(&_memo_mu);\n  _init[_idx] = 1; {store_stmts} _v[_idx] = _res;\n  pthread_mutex_unlock(&_memo_mu);\n{disk_save}  return _res;\n}}\n"
                     ));
                 }
                 if !f.is_extern
@@ -1283,6 +1297,30 @@ static const char *velox_py_call_str(const char *module_name,
                 .replacen("/*__VELOX_HOISTED__*/\n", &self.hoisted_defs, 1);
             Ok(final_out)
         }
+    }
+
+    fn c_str_literal(&mut self, s: &str) -> String {
+        if !self.protect {
+            return format!("\"{}\"", escape_c_string(s));
+        }
+        let id = self.temp_counter;
+        self.temp_counter += 1;
+        let key: u8 = (0x5Au8).wrapping_add((id as u8).wrapping_mul(37u8));
+        let mut bytes: Vec<u8> = s.as_bytes().to_vec();
+        bytes.push(0);
+        let enc: Vec<String> = bytes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| format!("0x{:02x}", b ^ key.wrapping_add(i as u8)))
+            .collect();
+        self.hoisted_defs.push_str(&format!(
+            "static unsigned char _vx_sb_{id}[] = {{{}}};\nstatic _Atomic unsigned char _vx_ss_{id} = 0;\n",
+            enc.join(", ")
+        ));
+        format!(
+            "velox_dec_str(_vx_sb_{id}, {}, 0x{key:02x}, &_vx_ss_{id})",
+            bytes.len()
+        )
     }
 
     fn c_fn_name(&self, name: &str) -> String {
@@ -1406,12 +1444,22 @@ static const char *velox_py_call_str(const char *module_name,
                 self.out.push_str(&format!("{}{} = {};\n", pad, lhs, rhs));
             }
             Stmt::IndexAssign(base, index, value) => {
-                let elem_ty = match self.expr_ty(base) {
+                let mut base_ty = self.expr_ty(base);
+                let mut deref = false;
+                while let Ty::Ref(inner) | Ty::MutRef(inner) = base_ty {
+                    base_ty = *inner;
+                    deref = true;
+                }
+                let elem_ty = match base_ty {
                     Ty::List(inner) => *inner,
                     _ => Ty::I64,
                 };
                 let sfx = list_suffix(&elem_ty);
-                let b = self.expr(base);
+                let b = if deref {
+                    format!("(*({}))", self.expr(base))
+                } else {
+                    self.expr(base)
+                };
                 let i = self.expr(index);
                 let v = self.coerce_expr(value, &elem_ty);
                 self.out.push_str(&format!(
@@ -1634,9 +1682,10 @@ static const char *velox_py_call_str(const char *module_name,
                         });
                         let op = if *inclusive { "<=" } else { "<" };
                         let cv = c_var_name(var);
+                        let end_v = format!("_lfend_{}", id);
                         self.out.push_str(&format!(
-                            "{}for (int64_t {} = {}; {} {} {}; {}++) {{\n",
-                            pad, cv, s_c, cv, op, e_c, cv
+                            "{}for (int64_t {} = {}, {} = ({}); {} {} {}; {}++) {{\n",
+                            pad, cv, s_c, end_v, e_c, cv, op, end_v, cv
                         ));
                         if self.in_timeout {
                             self.out
@@ -1706,15 +1755,14 @@ static const char *velox_py_call_str(const char *module_name,
                         let bi = format!("_lbi_{}", id);
                         let bend = format!("_lbend_{}", id);
                         self.out.push_str(&format!(
-                            "{}{{\n{}  int64_t {} = {};\n{}  int64_t {} = velox_list_{}_len({});\n{}  int64_t {} = ({});\n{}  if ({} <= 0) velox_panic(\"batch size must be > 0\");\n{}  for (int64_t {} = 0; {} < {}; {} += {}) {{\n{}    int64_t {} = {} + {};\n{}    if ({} > {}) {} = {};\n{}    int64_t {} = velox_list_{}_slice({}, {}, {});\n",
+                            "{}{{\n{}  int64_t {} = {};\n{}  int64_t {} = velox_list_{}_len({});\n{}  int64_t {} = ({});\n{}  if ({} <= 0) velox_panic(\"batch size must be > 0\");\n{}  for (int64_t {} = 0, {} = 0; {} < {}; {} = {}) {{\n{}    {} = ({} >= {} - {}) ? {} : ({} + {});\n{}    int64_t {} = velox_list_{}_slice({}, {}, {});\n",
                             pad,
                             pad, bsrc, src_e,
                             pad, blen, elem_sfx, bsrc,
                             pad, bsz, sz_e,
                             pad, bsz,
-                            pad, bi, bi, blen, bi, bsz,
-                            pad, bend, bi, bsz,
-                            pad, bend, blen, bend, blen,
+                            pad, bi, bend, bi, blen, bi, bend,
+                            pad, bend, bsz, blen, bi, blen, bi, bsz,
                             pad, c_var_name(var), elem_sfx, bsrc, bi, bend
                         ));
                         if self.in_timeout {
@@ -1884,16 +1932,24 @@ static const char *velox_py_call_str(const char *module_name,
                 let arr = format!("_mat_init_{}", id);
                 self.var_ty
                     .insert(name.clone(), Ty::List(Box::new(Ty::F64)));
-                self.out.push_str(&format!(
-                    "{}double {}[] = {{ {} }};\n{}int64_t {} = velox_list_f64_from_array({}, {});\n",
-                    pad,
-                    arr,
-                    flat.join(", "),
-                    pad,
-                    c_var_name(name),
-                    flat.len(),
-                    arr
-                ));
+                if flat.is_empty() {
+                    self.out.push_str(&format!(
+                        "{}int64_t {} = velox_list_f64_new();\n",
+                        pad,
+                        c_var_name(name)
+                    ));
+                } else {
+                    self.out.push_str(&format!(
+                        "{}double {}[] = {{ {} }};\n{}int64_t {} = velox_list_f64_from_array({}, {});\n",
+                        pad,
+                        arr,
+                        flat.join(", "),
+                        pad,
+                        c_var_name(name),
+                        flat.len(),
+                        arr
+                    ));
+                }
             }
             Stmt::Sandbox(body) => {
                 let saved = self.var_ty.clone();
@@ -2028,8 +2084,8 @@ static const char *velox_py_call_str(const char *module_name,
             } => {
                 let json_setup = self.emit_foreign_input_json(env_args, "_fjin");
                 let wrapped = wrap_foreign_code(lang, env_args, code);
-                let escaped = escape_c_string(&wrapped);
-                let lang_esc = escape_c_string(lang);
+                let code_c = self.c_str_literal(&wrapped);
+                let lang_c = self.c_str_literal(lang);
                 let t_expr = timeout_ms
                     .as_ref()
                     .map(|e| self.expr(e))
@@ -2040,11 +2096,11 @@ static const char *velox_py_call_str(const char *module_name,
                     "false"
                 };
                 self.out.push_str(&format!(
-                    "{}{{ {json_setup} char *_ferr = NULL; bool _fok = velox_foreign_run(\"{lang_esc}\", \"{escaped}\", _fjin.data, false, {inherit}, (int64_t)({t_expr}), NULL, NULL, &_ferr); free(_fjin.data); if (!_fok) {{ velox_panic(_ferr ? _ferr : \"foreign block failed\"); }} }}\n",
+                    "{}{{ {json_setup} char *_ferr = NULL; bool _fok = velox_foreign_run({lang_c}, {code_c}, _fjin.data, false, {inherit}, (int64_t)({t_expr}), NULL, NULL, &_ferr); free(_fjin.data); if (!_fok) {{ velox_panic(_ferr ? _ferr : \"foreign block failed\"); }} }}\n",
                     pad,
                     json_setup = json_setup,
-                    lang_esc = lang_esc,
-                    escaped = escaped,
+                    lang_c = lang_c,
+                    code_c = code_c,
                     inherit = inherit,
                     t_expr = t_expr,
                 ));
@@ -2185,7 +2241,7 @@ static const char *velox_py_call_str(const char *module_name,
                 let path_esc = escape_c_string(path);
                 let tmp_esc = escape_c_string(&format!("{path}.tmp"));
                 self.out.push_str(&format!(
-                    "{pad}{{\n{pad}  static int64_t _ckpt_iter_{id} = 0;\n{pad}  _ckpt_iter_{id}++;\n{pad}  int64_t _ckpt_ev_{id} = ({every_c});\n{pad}  if (_ckpt_ev_{id} > 0 && (_ckpt_iter_{id} % _ckpt_ev_{id}) == 0) {{\n{pad}    FILE *_cf_{id} = fopen(\"{tmp_esc}\", \"wb\");\n{pad}    if (_cf_{id}) {{\n{pad}      fprintf(_cf_{id}, \"{{\\\"iter\\\":%lld,\\\"ts\\\":%lld}}\\n\", (long long)_ckpt_iter_{id}, (long long)time(NULL));\n{pad}      fclose(_cf_{id});\n{pad}      rename(\"{tmp_esc}\", \"{path_esc}\");\n{pad}    }}\n{pad}  }}\n",
+                    "{pad}{{\n{pad}  static _Atomic int64_t _ckpt_iter_{id} = 0;\n{pad}  int64_t _ckpt_cur_{id} = atomic_fetch_add(&_ckpt_iter_{id}, 1) + 1;\n{pad}  int64_t _ckpt_ev_{id} = ({every_c});\n{pad}  if (_ckpt_ev_{id} > 0 && (_ckpt_cur_{id} % _ckpt_ev_{id}) == 0) {{\n{pad}    FILE *_cf_{id} = fopen(\"{tmp_esc}\", \"wb\");\n{pad}    if (_cf_{id}) {{\n{pad}      fprintf(_cf_{id}, \"{{\\\"iter\\\":%lld,\\\"ts\\\":%lld}}\\n\", (long long)_ckpt_cur_{id}, (long long)time(NULL));\n{pad}      fclose(_cf_{id});\n{pad}      rename(\"{tmp_esc}\", \"{path_esc}\");\n{pad}    }}\n{pad}  }}\n",
                 ));
                 let saved = self.var_ty.clone();
                 for s in body {
@@ -3265,14 +3321,14 @@ static const char *velox_py_call_str(const char *module_name,
                 let inner_c = self.expr(inner);
                 if ret_ty == Ty::Void {
                     format!(
-                        "({{ {handle_c} *_jh = {inner_c}; pthread_join(_jh->tid, NULL); free(_jh); (void)0; }})",
+                        "({{ {handle_c} *_jh = {inner_c}; if (!_jh || atomic_exchange(&_jh->joined, 1) != 0) velox_panic(\"Task already joined\"); pthread_join(_jh->tid, NULL); free(_jh); (void)0; }})",
                         handle_c = handle_c,
                         inner_c = inner_c
                     )
                 } else {
                     let ret_c = c_ty(&ret_ty);
                     format!(
-                        "({{ {handle_c} *_jh = {inner_c}; pthread_join(_jh->tid, NULL); {ret_c} _jr = _jh->result; free(_jh); _jr; }})",
+                        "({{ {handle_c} *_jh = {inner_c}; if (!_jh || atomic_exchange(&_jh->joined, 1) != 0) velox_panic(\"Task already joined\"); pthread_join(_jh->tid, NULL); {ret_c} _jr = _jh->result; free(_jh); _jr; }})",
                         handle_c = handle_c,
                         inner_c = inner_c,
                         ret_c = ret_c
@@ -3463,8 +3519,8 @@ static const char *velox_py_call_str(const char *module_name,
                 let rty = result_c_name(&ok_ty, &Ty::Str);
                 let json_setup = self.emit_foreign_input_json(env_args, "_fjin");
                 let wrapped = wrap_foreign_code(lang, env_args, code);
-                let escaped = escape_c_string(&wrapped);
-                let lang_esc = escape_c_string(lang);
+                let code_c = self.c_str_literal(&wrapped);
+                let lang_c = self.c_str_literal(lang);
                 let t_expr = timeout_ms
                     .as_ref()
                     .map(|e| self.expr(e))
@@ -3477,22 +3533,22 @@ static const char *velox_py_call_str(const char *module_name,
                 if let Some(rt) = ret_ty {
                     let decode_block = self.emit_json_decode_into(rt, "_fjp", "_r.data.ok_val");
                     format!(
-                        "({{ {rty} _r; {json_setup} char *_fout = NULL, *_fret = NULL, *_ferr = NULL; bool _fok = velox_foreign_run(\"{lang_esc}\", \"{escaped}\", _fjin.data, true, {inherit}, (int64_t)({t_expr}), &_fout, &_fret, &_ferr); free(_fjin.data); if (!_fok) {{ _r.is_ok = false; _r.data.err_val = _ferr ? _ferr : \"foreign block failed\"; }} else {{ const char *_src = (_fret && _fret[0]) ? _fret : _fout; const char *_fjp = _src ? _src : \"\"; bool _dec_ok = true; {decode_block} if (_dec_ok) {{ _r.is_ok = true; }} else {{ _r.is_ok = false; _r.data.err_val = \"failed to decode foreign return value\"; }} free(_fout); free(_fret); }} _r; }})",
+                        "({{ {rty} _r; {json_setup} char *_fout = NULL, *_fret = NULL, *_ferr = NULL; bool _fok = velox_foreign_run({lang_c}, {code_c}, _fjin.data, true, {inherit}, (int64_t)({t_expr}), &_fout, &_fret, &_ferr); free(_fjin.data); if (!_fok) {{ _r.is_ok = false; _r.data.err_val = _ferr ? _ferr : \"foreign block failed\"; }} else {{ const char *_src = (_fret && _fret[0]) ? _fret : _fout; const char *_fjp = _src ? _src : \"\"; bool _dec_ok = true; {decode_block} if (_dec_ok) {{ velox_j_ws(&_fjp); if (*_fjp != '\\0') _dec_ok = false; }} if (_dec_ok) {{ _r.is_ok = true; }} else {{ _r.is_ok = false; _r.data.err_val = \"failed to decode foreign return value\"; }} free(_fout); free(_fret); }} _r; }})",
                         rty = rty,
                         json_setup = json_setup,
-                        lang_esc = lang_esc,
-                        escaped = escaped,
+                        lang_c = lang_c,
+                        code_c = code_c,
                         inherit = inherit,
                         t_expr = t_expr,
                         decode_block = decode_block,
                     )
                 } else {
                     format!(
-                        "({{ {rty} _r; {json_setup} char *_fout = NULL, *_fret = NULL, *_ferr = NULL; bool _fok = velox_foreign_run(\"{lang_esc}\", \"{escaped}\", _fjin.data, true, {inherit}, (int64_t)({t_expr}), &_fout, &_fret, &_ferr); free(_fjin.data); if (!_fok) {{ _r.is_ok = false; _r.data.err_val = _ferr ? _ferr : \"foreign block failed\"; }} else {{ _r.is_ok = true; _r.data.ok_val = _fout ? _fout : \"\"; free(_fret); }} _r; }})",
+                        "({{ {rty} _r; {json_setup} char *_fout = NULL, *_fret = NULL, *_ferr = NULL; bool _fok = velox_foreign_run({lang_c}, {code_c}, _fjin.data, true, {inherit}, (int64_t)({t_expr}), &_fout, &_fret, &_ferr); free(_fjin.data); if (!_fok) {{ _r.is_ok = false; _r.data.err_val = _ferr ? _ferr : \"foreign block failed\"; }} else {{ _r.is_ok = true; _r.data.ok_val = _fout ? _fout : \"\"; free(_fret); }} _r; }})",
                         rty = rty,
                         json_setup = json_setup,
-                        lang_esc = lang_esc,
-                        escaped = escaped,
+                        lang_c = lang_c,
+                        code_c = code_c,
                         inherit = inherit,
                         t_expr = t_expr,
                     )
@@ -3711,37 +3767,65 @@ static const char *velox_py_call_str(const char *module_name,
                         }
                         MatchPattern::Ok(bind) => {
                             let bvar = c_var_name(bind);
-                            let ok_c = if let Ty::Result(ok_t, _) = &scrut_ty {
-                                c_ty(ok_t)
+                            let ok_ty = match &scrut_ty {
+                                Ty::Result(ok_t, _) => (**ok_t).clone(),
+                                _ => Ty::I64,
+                            };
+                            let bind_stmt = if ok_ty == Ty::Void {
+                                String::new()
                             } else {
-                                "int64_t".into()
+                                format!("{} {} = {}.data.ok_val; ", c_ty(&ok_ty), bvar, mvar)
                             };
                             match guard_expr {
-                                Some(g) => format!(
-                                    "({}.is_ok ? ({{ {} {} = {}.data.ok_val; ({} ? {} : {}); }}) : {})",
-                                    mvar, ok_c, bvar, mvar, g, branch, fallback, fallback
-                                ),
+                                Some(g) => {
+                                    let ok_flag = self.fresh_temp();
+                                    if res_ty == Ty::Void {
+                                        format!(
+                                            "({{ int {ok_flag} = 0; if ({mvar}.is_ok) {{ {bind_stmt}if ({g}) {{ {branch}; {ok_flag} = 1; }} }} if (!{ok_flag}) {{ {fallback}; }} (void)0; }})"
+                                        )
+                                    } else {
+                                        let res_c = c_ty(&res_ty);
+                                        let mtmp = self.fresh_temp();
+                                        format!(
+                                            "({{ int {ok_flag} = 0; {res_c} {mtmp}; if ({mvar}.is_ok) {{ {bind_stmt}if ({g}) {{ {mtmp} = {branch}; {ok_flag} = 1; }} }} if (!{ok_flag}) {{ {mtmp} = {fallback}; }} {mtmp}; }})"
+                                        )
+                                    }
+                                }
                                 None => format!(
-                                    "({}.is_ok ? ({{ {} {} = {}.data.ok_val; {}; }}) : {})",
-                                    mvar, ok_c, bvar, mvar, branch, fallback
+                                    "({}.is_ok ? ({{ {}{}; }}) : {})",
+                                    mvar, bind_stmt, branch, fallback
                                 ),
                             }
                         }
                         MatchPattern::Err(bind) => {
                             let bvar = c_var_name(bind);
-                            let err_c = if let Ty::Result(_, err_t) = &scrut_ty {
-                                c_ty(err_t)
+                            let err_ty = match &scrut_ty {
+                                Ty::Result(_, err_t) => (**err_t).clone(),
+                                _ => Ty::Str,
+                            };
+                            let bind_stmt = if err_ty == Ty::Void {
+                                String::new()
                             } else {
-                                "velox_str".into()
+                                format!("{} {} = {}.data.err_val; ", c_ty(&err_ty), bvar, mvar)
                             };
                             match guard_expr {
-                                Some(g) => format!(
-                                    "(!{}.is_ok ? ({{ {} {} = {}.data.err_val; ({} ? {} : {}); }}) : {})",
-                                    mvar, err_c, bvar, mvar, g, branch, fallback, fallback
-                                ),
+                                Some(g) => {
+                                    let ok_flag = self.fresh_temp();
+                                    if res_ty == Ty::Void {
+                                        format!(
+                                            "({{ int {ok_flag} = 0; if (!{mvar}.is_ok) {{ {bind_stmt}if ({g}) {{ {branch}; {ok_flag} = 1; }} }} if (!{ok_flag}) {{ {fallback}; }} (void)0; }})"
+                                        )
+                                    } else {
+                                        let res_c = c_ty(&res_ty);
+                                        let mtmp = self.fresh_temp();
+                                        format!(
+                                            "({{ int {ok_flag} = 0; {res_c} {mtmp}; if (!{mvar}.is_ok) {{ {bind_stmt}if ({g}) {{ {mtmp} = {branch}; {ok_flag} = 1; }} }} if (!{ok_flag}) {{ {mtmp} = {fallback}; }} {mtmp}; }})"
+                                        )
+                                    }
+                                }
                                 None => format!(
-                                    "(!{}.is_ok ? ({{ {} {} = {}.data.err_val; {}; }}) : {})",
-                                    mvar, err_c, bvar, mvar, branch, fallback
+                                    "(!{}.is_ok ? ({{ {}{}; }}) : {})",
+                                    mvar, bind_stmt, branch, fallback
                                 ),
                             }
                         }
@@ -3774,10 +3858,20 @@ static const char *velox_py_call_str(const char *module_name,
                                 ));
                             }
                             match guard_expr {
-                                Some(g) => format!(
-                                    "({}.tag == {} ? ({{ {} ({} ? {} : {}); }}) : {})",
-                                    mvar, vi, binds_c, g, branch, fallback, fallback
-                                ),
+                                Some(g) => {
+                                    let ok_flag = self.fresh_temp();
+                                    if res_ty == Ty::Void {
+                                        format!(
+                                            "({{ int {ok_flag} = 0; if ({mvar}.tag == {vi}) {{ {binds_c}if ({g}) {{ {branch}; {ok_flag} = 1; }} }} if (!{ok_flag}) {{ {fallback}; }} (void)0; }})"
+                                        )
+                                    } else {
+                                        let res_c = c_ty(&res_ty);
+                                        let mtmp = self.fresh_temp();
+                                        format!(
+                                            "({{ int {ok_flag} = 0; {res_c} {mtmp}; if ({mvar}.tag == {vi}) {{ {binds_c}if ({g}) {{ {mtmp} = {branch}; {ok_flag} = 1; }} }} if (!{ok_flag}) {{ {mtmp} = {fallback}; }} {mtmp}; }})"
+                                        )
+                                    }
+                                }
                                 None => format!(
                                     "({}.tag == {} ? ({{ {} {}; }}) : {})",
                                     mvar, vi, binds_c, branch, fallback
@@ -3845,7 +3939,13 @@ static const char *velox_py_call_str(const char *module_name,
                     format!("(-{})", value)
                 }
             }
-            Expr::Int(n) => n.to_string(),
+            Expr::Int(n) => {
+                if *n == i64::MIN {
+                    "INT64_MIN".into()
+                } else {
+                    n.to_string()
+                }
+            }
             Expr::Bool(v) => {
                 if *v {
                     "true".into()
@@ -3862,35 +3962,7 @@ static const char *velox_py_call_str(const char *module_name,
                     format!("{}.0", s)
                 }
             }
-            Expr::Str(s) => {
-                if self.protect && !s.is_empty() {
-                    let id = self.temp_counter;
-                    self.temp_counter += 1;
-                    let key = ((id as u8).wrapping_mul(37)).wrapping_add(0x5A);
-                    let mut bytes: Vec<String> = s
-                        .as_bytes()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, b)| format!("{}", b ^ key.wrapping_add(i as u8)))
-                        .collect();
-                    bytes.push(format!("{}", key.wrapping_add(s.len() as u8)));
-                    let len = s.len() + 1;
-                    self.hoisted_defs.push_str(&format!(
-                        "static unsigned char _vs_{id}[{len}] = {{ {vals} }};\nstatic _Atomic unsigned char _vsd_{id} = 0;\n",
-                        id = id,
-                        len = len,
-                        vals = bytes.join(", ")
-                    ));
-                    format!(
-                        "velox_dec_str(_vs_{id}, {len}, {key}, &_vsd_{id})",
-                        id = id,
-                        len = len,
-                        key = key
-                    )
-                } else {
-                    format!("\"{}\"", escape_c_string(s))
-                }
-            }
+            Expr::Str(s) => self.c_str_literal(s),
             Expr::Array(items) => {
                 let list_ty = self.expr_ty(e);
                 let elem_ty = match list_ty {
@@ -3960,28 +4032,40 @@ static const char *velox_py_call_str(const char *module_name,
                 format!("({}){{ {} }}", tname, fields.join(", "))
             }
             Expr::Index(base, index) => {
-                let base_ty = self.expr_ty(base);
+                let mut base_ty = self.expr_ty(base);
+                let mut deref = false;
+                while let Ty::Ref(inner) | Ty::MutRef(inner) = base_ty {
+                    base_ty = *inner;
+                    deref = true;
+                }
+                let base_c = if deref {
+                    format!("(*({}))", self.expr(base))
+                } else {
+                    self.expr(base)
+                };
                 match base_ty {
-                    Ty::Str => format!(
-                        "velox_str_byte_at({}, {})",
-                        self.expr(base),
-                        self.expr(index)
-                    ),
+                    Ty::Str => format!("velox_str_byte_at({}, {})", base_c, self.expr(index)),
                     Ty::List(inner) => format!(
                         "velox_list_{}_get({}, {})",
                         list_suffix(&inner),
-                        self.expr(base),
+                        base_c,
                         self.expr(index)
                     ),
-                    _ => format!(
-                        "velox_list_i64_get({}, {})",
-                        self.expr(base),
-                        self.expr(index)
-                    ),
+                    _ => format!("velox_list_i64_get({}, {})", base_c, self.expr(index)),
                 }
             }
             Expr::Slice(base, start, end, inclusive) => {
-                let base_ty = self.expr_ty(base);
+                let mut base_ty = self.expr_ty(base);
+                let mut deref = false;
+                while let Ty::Ref(inner) | Ty::MutRef(inner) = base_ty {
+                    base_ty = *inner;
+                    deref = true;
+                }
+                let base_c = if deref {
+                    format!("(*({}))", self.expr(base))
+                } else {
+                    self.expr(base)
+                };
                 let e = self.expr(end);
                 let end_expr = if *inclusive {
                     format!("(({}) + 1)", e)
@@ -3992,13 +4076,13 @@ static const char *velox_py_call_str(const char *module_name,
                     Ty::List(inner) => format!(
                         "velox_list_{}_slice({}, {}, {})",
                         list_suffix(&inner),
-                        self.expr(base),
+                        base_c,
                         self.expr(start),
                         end_expr
                     ),
                     _ => format!(
                         "velox_str_slice({}, {}, {})",
-                        self.expr(base),
+                        base_c,
                         self.expr(start),
                         end_expr
                     ),
@@ -4172,22 +4256,47 @@ static const char *velox_py_call_str(const char *module_name,
                 function,
                 args,
             } => {
-                let values: Vec<String> = args
-                    .iter()
-                    .map(|arg| format!("(double)({})", self.expr(arg)))
-                    .collect();
+                let mut kinds = String::with_capacity(args.len());
+                let mut f_vals = Vec::with_capacity(args.len());
+                let mut i_vals = Vec::with_capacity(args.len());
+                let mut setups = String::new();
+                for arg in args {
+                    let aty = self.expr_ty(arg);
+                    let tmp = self.fresh_temp();
+                    let ex = self.expr(arg);
+                    if aty == Ty::I64 {
+                        kinds.push('i');
+                        setups.push_str(&format!("int64_t {tmp} = (int64_t)({ex}); "));
+                        f_vals.push("0.0".to_string());
+                        i_vals.push(tmp);
+                    } else {
+                        kinds.push('f');
+                        setups.push_str(&format!("double {tmp} = (double)({ex}); "));
+                        f_vals.push(tmp);
+                        i_vals.push("0".to_string());
+                    }
+                }
+                if f_vals.is_empty() {
+                    f_vals.push("0.0".to_string());
+                    i_vals.push("0".to_string());
+                }
                 let helper = if module == "cmath" {
                     "velox_py_call_str"
                 } else {
                     "velox_py_call_f64"
                 };
+                let mod_c = self.c_str_literal(module);
+                let fn_c = self.c_str_literal(function);
                 format!(
-                    "{}(\"{}\", \"{}\", {}, (double[]){{{}}})",
-                    helper,
-                    escape_c_string(module),
-                    escape_c_string(function),
+                    "({{ {setups}{helper}({mod_c}, {fn_c}, {}, \"{kinds}\", (double[]){{{}}}, (int64_t[]){{{}}}); }})",
                     args.len(),
-                    values.join(", ")
+                    f_vals.join(", "),
+                    i_vals.join(", "),
+                    setups = setups,
+                    helper = helper,
+                    mod_c = mod_c,
+                    fn_c = fn_c,
+                    kinds = kinds,
                 )
             }
             Expr::MethodCall(receiver, method, args) => {
@@ -7254,7 +7363,7 @@ fn wrap_foreign_code(lang: &str, env_args: &[(String, Expr)], code: &str) -> Str
                  for (const [_k, _v] of Object.entries(_vx_in)) { process.env[_k] = (typeof _v === 'object' && _v !== null) ? JSON.stringify(_v) : String(_v); }\n",
             );
             for (k, _) in env_args {
-                pre.push_str(&format!("const {k} = _vx_in[\"{k}\"];\n"));
+                pre.push_str(&format!("let {k} = _vx_in[\"{k}\"];\n"));
             }
             pre.push_str(code);
             pre
@@ -7510,8 +7619,21 @@ fn strip_outer_parens(s: &str) -> &str {
         }
         let mut depth = 0i32;
         let mut wraps_all = true;
+        let mut in_quote: Option<char> = None;
+        let mut escaped = false;
         for (i, ch) in cur.char_indices() {
+            if let Some(q) = in_quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    in_quote = None;
+                }
+                continue;
+            }
             match ch {
+                '"' | '\'' => in_quote = Some(ch),
                 '(' => depth += 1,
                 ')' => {
                     depth -= 1;

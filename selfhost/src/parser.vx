@@ -196,7 +196,7 @@ fn p_parse_function(state: i64, visibility: i64, decl_start: i64) -> i64 {
     let body_end: i64 = list_i64_get(nodes, body * 8 + 2);
 
     let name_node: i64 = p_node(
-        state, 33,
+        state, 35,
         p_start_at(state, name_index),
         p_end_at(state, name_index),
         -1, -1, -1, -1
@@ -472,11 +472,12 @@ fn p_parse_mul(state: i64) -> i64 {
 
 fn p_parse_unary(state: i64) -> i64 {
     if p_kind(state) == 31 || p_kind(state) == 43 {
+        let op_index: i64 = p_pos(state);
         let op: i64 = p_advance(state);
         let value: i64 = p_parse_unary(state);
         if value < 0 { return -1; }
         let nodes: i64 = list_i64_get(state, 2);
-        let start: i64 = p_start_at(state, p_pos(state) - 1);
+        let start: i64 = p_start_at(state, op_index);
         let end: i64 = list_i64_get(nodes, value * 8 + 2);
         if op == 31 {
             return p_node(state, 25, start, end, value, -1, -1, -1);
@@ -709,10 +710,10 @@ pub fn parse_program(tokens: i64) -> i64 {
         if declaration < 0 || list_i64_get(state, 3) > 0 {
             list_i64_set(nodes, 6, 1);
             parsing_program = 0;
+        } else {
+            if head < 0 { head = declaration; }
+            tail = p_append(state, tail, declaration);
         }
-
-        if head < 0 { head = declaration; }
-        tail = p_append(state, tail, declaration);
     }
 
     list_i64_set(nodes, 3, head);

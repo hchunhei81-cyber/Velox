@@ -94,7 +94,10 @@ fn is_foreign_block_header(trimmed: &str) -> bool {
     ] {
         if let Some(rest) = s.strip_prefix(kw) {
             let r = rest.trim_start();
-            if r.starts_with('{') || (r.starts_with('(') && trimmed.ends_with('{')) {
+            if r.starts_with('{')
+                || ((r.starts_with('(') || r.starts_with("->") || r.starts_with("timeout"))
+                    && trimmed.ends_with('{'))
+            {
                 return true;
             }
         }
@@ -171,7 +174,7 @@ fn brace_delta_in_foreign(line: &str) -> isize {
             let quote = b;
             i += 1;
             while i < bytes.len() {
-                if bytes[i] == b'\\' && quote == b'"' {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
                     i += 2;
                 } else if bytes[i] == quote {
                     i += 1;

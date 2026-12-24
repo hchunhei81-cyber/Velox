@@ -156,7 +156,7 @@ pub fn tokenize(source: str) -> i64 {
                     } else {
                         bad = true;
                     }
-                } else if ch == 0 {
+                } else if ch == 0 || ch == 10 || ch == 13 {
                     bad = true;
                 } else {
                     pos = pos + 1;

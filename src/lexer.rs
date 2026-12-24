@@ -160,8 +160,20 @@ impl<'a> Lexer<'a> {
             if b == 0 {
                 return Err("E0101: NUL byte is not allowed in source".into());
             }
-            if ((lang == "python" || lang == "sh") && b == b'#')
-                || ((lang == "rust" || lang == "java" || lang == "js")
+            if ((lang == "python"
+                || lang == "sh"
+                || lang == "ruby"
+                || lang == "r"
+                || lang == "julia")
+                && b == b'#')
+                || (lang == "lua" && b == b'-' && self.peek2() == b'-')
+                || ((lang == "rust"
+                    || lang == "java"
+                    || lang == "js"
+                    || lang == "ts"
+                    || lang == "c"
+                    || lang == "cpp"
+                    || lang == "go")
                     && b == b'/'
                     && self.peek2() == b'/')
             {
@@ -171,7 +183,13 @@ impl<'a> Lexer<'a> {
                     }
                     self.bump();
                 }
-            } else if (lang == "rust" || lang == "java" || lang == "js")
+            } else if (lang == "rust"
+                || lang == "java"
+                || lang == "js"
+                || lang == "ts"
+                || lang == "c"
+                || lang == "cpp"
+                || lang == "go")
                 && b == b'/'
                 && self.peek2() == b'*'
             {
@@ -205,7 +223,43 @@ impl<'a> Lexer<'a> {
                         break;
                     }
                 }
-            } else if (lang == "python" || lang == "sh" || lang == "js") && b == b'\'' {
+            } else if (lang == "rust" || lang == "julia") && b == b'\'' {
+                // Only treat `'x'` or `'\x'` as a character literal so Rust lifetimes
+                // (`'a`) and Julia matrix transposes (`A'`) do not swallow the closing `}`.
+                let is_char_lit = (self.pos + 2 < self.src.len()
+                    && self.src[self.pos + 1] != b'\\'
+                    && self.src[self.pos + 2] == b'\'')
+                    || (self.pos + 3 < self.src.len()
+                        && self.src[self.pos + 1] == b'\\'
+                        && self.src[self.pos + 3] == b'\'');
+                if is_char_lit {
+                    let step = if self.src[self.pos + 1] == b'\\' {
+                        4
+                    } else {
+                        3
+                    };
+                    for _ in 0..step {
+                        if self.peek() == 0 {
+                            return Err("E0101: NUL byte is not allowed in source".into());
+                        }
+                        self.bump();
+                    }
+                } else {
+                    self.bump();
+                }
+            } else if (lang == "python"
+                || lang == "sh"
+                || lang == "js"
+                || lang == "ts"
+                || lang == "ruby"
+                || lang == "lua"
+                || lang == "r"
+                || lang == "c"
+                || lang == "cpp"
+                || lang == "go"
+                || lang == "java")
+                && b == b'\''
+            {
                 self.bump();
                 while self.pos < self.src.len() {
                     let ch = self.peek();
@@ -213,10 +267,7 @@ impl<'a> Lexer<'a> {
                         return Err("E0101: NUL byte is not allowed in source".into());
                     }
                     self.bump();
-                    if (lang == "python" || lang == "js")
-                        && ch == b'\\'
-                        && self.pos < self.src.len()
-                    {
+                    if lang != "sh" && ch == b'\\' && self.pos < self.src.len() {
                         if self.peek() == 0 {
                             return Err("E0101: NUL byte is not allowed in source".into());
                         }
@@ -591,8 +642,43 @@ impl<'a> Lexer<'a> {
             }
 
             if c.is_ascii_digit() {
+                if c == b'0' && matches!(self.peek2(), b'x' | b'X' | b'b' | b'B') {
+                    self.bump();
+                    let base_ch = self.bump();
+                    let radix = if matches!(base_ch, b'x' | b'X') {
+                        16
+                    } else {
+                        2
+                    };
+                    let mut digits = String::new();
+                    while (if radix == 16 {
+                        self.peek().is_ascii_hexdigit()
+                    } else {
+                        matches!(self.peek(), b'0' | b'1')
+                    }) || self.peek() == b'_'
+                    {
+                        let d = self.bump();
+                        if d != b'_' {
+                            digits.push(d as char);
+                        }
+                    }
+                    if digits.is_empty() {
+                        return Err("E0102: malformed integer literal: expected digits".into());
+                    }
+                    let n = u64::from_str_radix(&digits, radix)
+                        .map_err(|e| format!("E0102: bad int: {}", e))?
+                        as i64;
+                    out.push(SpannedToken {
+                        kind: Tok::Int(n),
+                        span: Span {
+                            start: token_start,
+                            end: self.pos,
+                        },
+                    });
+                    continue;
+                }
                 let start = self.pos;
-                while self.peek().is_ascii_digit() {
+                while self.peek().is_ascii_digit() || self.peek() == b'_' {
                     self.bump();
                 }
 
@@ -602,7 +688,7 @@ impl<'a> Lexer<'a> {
                 if self.peek() == b'.' && self.peek2().is_ascii_digit() {
                     is_float = true;
                     self.bump();
-                    while self.peek().is_ascii_digit() {
+                    while self.peek().is_ascii_digit() || self.peek() == b'_' {
                         self.bump();
                     }
                 }
@@ -617,14 +703,19 @@ impl<'a> Lexer<'a> {
                     if !self.peek().is_ascii_digit() {
                         return Err("E0102: malformed exponent: expected a digit".into());
                     }
-                    while self.peek().is_ascii_digit() {
+                    while self.peek().is_ascii_digit() || self.peek() == b'_' {
                         self.bump();
                     }
                 }
 
+                let clean: String = std::str::from_utf8(&self.src[start..self.pos])
+                    .unwrap()
+                    .chars()
+                    .filter(|&ch| ch != '_')
+                    .collect();
+
                 if is_float {
-                    let f: f64 = std::str::from_utf8(&self.src[start..self.pos])
-                        .unwrap()
+                    let f: f64 = clean
                         .parse()
                         .map_err(|e| format!("E0102: bad float: {}", e))?;
                     out.push(SpannedToken {
@@ -637,8 +728,7 @@ impl<'a> Lexer<'a> {
                     continue;
                 }
 
-                let n: i64 = std::str::from_utf8(&self.src[start..self.pos])
-                    .unwrap()
+                let n: i64 = clean
                     .parse()
                     .map_err(|e| format!("E0102: bad int: {}", e))?;
                 out.push(SpannedToken {

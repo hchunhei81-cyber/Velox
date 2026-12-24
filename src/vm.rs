@@ -163,8 +163,18 @@ fn eval_bin(op: IrBinOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
             IrBinOp::BitAnd => Val::I64(a & b),
             IrBinOp::BitOr => Val::I64(a | b),
             IrBinOp::BitXor => Val::I64(a ^ b),
-            IrBinOp::Shl => Val::I64(a.wrapping_shl(*b as u32)),
-            IrBinOp::Shr => Val::I64(a.wrapping_shr(*b as u32)),
+            IrBinOp::Shl => {
+                if *b < 0 || *b >= 64 {
+                    return Err("VM panic: invalid i64 shift count".into());
+                }
+                Val::I64((*a as u64).wrapping_shl(*b as u32) as i64)
+            }
+            IrBinOp::Shr => {
+                if *b < 0 || *b >= 64 {
+                    return Err("VM panic: invalid i64 shift count".into());
+                }
+                Val::I64(a.wrapping_shr(*b as u32))
+            }
             _ => return Err(format!("VM runtime error: invalid i64 op {op:?}")),
         }),
         (Val::F64(a), Val::F64(b)) => Ok(match op {

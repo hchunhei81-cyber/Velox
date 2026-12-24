@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.3.0] - 2026-12-24
+
+### Native & Self-Hosted Compiler Backends
+- Added typed Velox IR (`src/ir.rs`), Clang-free safe register VM (`--backend=vm`, `src/vm.rs`), and optional Cranelift JIT backend (`--backend=cranelift`, `--features native`, `src/codegen/cranelift.rs`) with full `import` expansion via `driver::check_and_lower_ir`.
+- Added self-hosted IR and WebAssembly binary emitter (`selfhost/src/ir.vx`, `selfhost/src/wasm.vx`) with signed LEB128 encoding, wired end-to-end into `selfhost/src/driver.vx` (`compile_source_wasm` / `compile_file_wasm`).
+- Added `tc_stdlib_ret_ty` and exclusive borrow checking (`E0313`) scaffolding in `selfhost/src/types.vx`.
+
+### Security, Correctness & Hardening
+- **Cranelift / VM / IR**: Added short-circuit lowering for `&&`/`||`, integer division/modulo-by-zero traps, and `INT64_MIN / -1` / `INT64_MIN % -1` handling in Cranelift.
+- **C Codegen & Runtimes**: Added `pthread_mutex_t` synchronization for `memo`/`memo_disk`, atomic `checkpoint` counter, overflow-safe `batch` bounds, strict `\uXXXX` and boolean/null boundary checks in `foreign_rt.c`, `SIGPIPE` ignore in warm workers, Java compile cache fix, IPv6 URL host/port support and `arc4random_buf` in `stdlib_rt.c`.
+- **Self-Hosted Compiler**: Fixed path normalization (`/./` and `//`) and import dedup in `driver.vx`, unary span and parse-error list handling in `parser.vx`, raw newline rejection in `lexer.vx`, `print`/`write`/`println` typing & codegen, recursive `parallel for` reduction detection, and `fallback_val` usage in `compile_source_wasm`.
+- **LSP & Tooling**: Improved cross-file diagnostics and go-to-definition, added `for` loop symbol collection, scoped `for`/`parallel for`/`batch` variables to loop bodies, deduplicated completion keywords, and fixed `docgen`, `pkg`, `fmt`, and `python` wrapper edge cases.
+
 ## [2.2.0] - 2026-12-19
 
 ### 10 × 10 Standard Library Expansion (100 Functions)

@@ -122,3 +122,25 @@ fn main() -> void {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "55\n55\ntrue\n");
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn vm_short_circuits_and_handles_exhaustive_if_else_returns() {
+    let src = r#"
+fn pick(c: bool) -> i64 {
+    if c {
+        return 1;
+    } else {
+        return 2;
+    }
+}
+
+fn main() -> void {
+    let x: i64 = 0;
+    println(x == 0 || 10 / x > 1);
+    println(x != 0 && 10 / x > 1);
+    println(pick(true));
+    println(pick(false));
+}
+"#;
+    assert_eq!(run_vm(src), "true\nfalse\n1\n2\n");
+}

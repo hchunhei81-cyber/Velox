@@ -338,7 +338,19 @@ fn collect_symbols(source: &str, tokens: &[SpannedToken]) -> Vec<Symbol> {
             Tok::Parallel => {
                 if let Some(name_token) = tokens.get(i + 2) {
                     if let Some(name) = token_name(name_token) {
-                        let (scope_start, scope_end) = enclosing_scope(i, tokens, &pairs);
+                        let mut body_open = i + 3;
+                        while body_open < tokens.len() && tokens[body_open].kind != Tok::LBrace {
+                            body_open += 1;
+                        }
+                        let (scope_start, scope_end) = if body_open < tokens.len() {
+                            let body_close = pairs
+                                .get(&body_open)
+                                .copied()
+                                .unwrap_or(tokens.len().saturating_sub(1));
+                            (tokens[body_open].span.start, tokens[body_close].span.end)
+                        } else {
+                            enclosing_scope(i, tokens, &pairs)
+                        };
                         symbols.push(Symbol {
                             name: name.to_string(),
                             kind: 6,
@@ -349,6 +361,39 @@ fn collect_symbols(source: &str, tokens: &[SpannedToken]) -> Vec<Symbol> {
                             declared_at: name_token.span.start,
                             owner: None,
                         });
+                    }
+                }
+            }
+            Tok::For => {
+                let prev_is_parallel = i > 0 && matches!(tokens[i - 1].kind, Tok::Parallel);
+                if !prev_is_parallel {
+                    if let Some(name_token) = tokens.get(i + 1) {
+                        if let Some(name) = token_name(name_token) {
+                            let mut body_open = i + 2;
+                            while body_open < tokens.len() && tokens[body_open].kind != Tok::LBrace
+                            {
+                                body_open += 1;
+                            }
+                            let (scope_start, scope_end) = if body_open < tokens.len() {
+                                let body_close = pairs
+                                    .get(&body_open)
+                                    .copied()
+                                    .unwrap_or(tokens.len().saturating_sub(1));
+                                (tokens[body_open].span.start, tokens[body_close].span.end)
+                            } else {
+                                enclosing_scope(i, tokens, &pairs)
+                            };
+                            symbols.push(Symbol {
+                                name: name.to_string(),
+                                kind: 6,
+                                detail: "loop variable".into(),
+                                span: name_token.span,
+                                scope_start,
+                                scope_end,
+                                declared_at: name_token.span.start,
+                                owner: None,
+                            });
+                        }
                     }
                 }
             }
@@ -376,7 +421,19 @@ fn collect_symbols(source: &str, tokens: &[SpannedToken]) -> Vec<Symbol> {
             Tok::Batch => {
                 if let Some(name_token) = tokens.get(i + 1) {
                     if let Some(name) = token_name(name_token) {
-                        let (scope_start, scope_end) = enclosing_scope(i, tokens, &pairs);
+                        let mut body_open = i + 2;
+                        while body_open < tokens.len() && tokens[body_open].kind != Tok::LBrace {
+                            body_open += 1;
+                        }
+                        let (scope_start, scope_end) = if body_open < tokens.len() {
+                            let body_close = pairs
+                                .get(&body_open)
+                                .copied()
+                                .unwrap_or(tokens.len().saturating_sub(1));
+                            (tokens[body_open].span.start, tokens[body_close].span.end)
+                        } else {
+                            enclosing_scope(i, tokens, &pairs)
+                        };
                         symbols.push(Symbol {
                             name: name.to_string(),
                             kind: 6,
@@ -648,10 +705,6 @@ fn completion(source: &str, offset: usize) -> Value {
         "grad",
         "par_map",
         "capture",
-        "retry",
-        "batch",
-        "cache",
-        "tensor",
         "unless",
         "until",
         "repeat",
@@ -1110,24 +1163,56 @@ fn handle<W: Write>(
                         if !local.is_null() {
                             return local;
                         }
-                        if let Some(path_str) = uri.strip_prefix("file://") {
-                            let base_dir = std::path::Path::new(path_str).parent();
-                            if let Some(dir) = base_dir {
-                                for line in doc.text.lines() {
-                                    let trimmed = line.trim();
-                                    if let Some(rest) = trimmed.strip_prefix("import \"") {
-                                        if let Some(end) = rest.find('"') {
-                                            let dep = &rest[..end];
-                                            if dep.ends_with(".vx") {
-                                                let dep_path = dir.join(dep);
-                                                if let Ok(dep_src) =
-                                                    std::fs::read_to_string(&dep_path)
-                                                {
-                                                    let dep_uri =
-                                                        format!("file://{}", dep_path.display());
-                                                    let found = definition(&dep_uri, &dep_src, pos);
-                                                    if !found.is_null() {
-                                                        return found;
+                        if let Some((target_name, _)) = identifier_at(&doc.text, pos) {
+                            if let Some(path_str) = uri.strip_prefix("file://") {
+                                let base_dir = std::path::Path::new(path_str).parent();
+                                if let Some(dir) = base_dir {
+                                    for line in doc.text.lines() {
+                                        let trimmed = line.trim();
+                                        if let Some(rest) = trimmed.strip_prefix("import \"") {
+                                            if let Some(end) = rest.find('"') {
+                                                let dep = &rest[..end];
+                                                if dep.ends_with(".vx") {
+                                                    let dep_path = dir.join(dep);
+                                                    let dep_canon = std::fs::canonicalize(&dep_path)
+                                                        .unwrap_or(dep_path);
+                                                    if let Ok(dep_src) =
+                                                        std::fs::read_to_string(&dep_canon)
+                                                    {
+                                                        if let Ok(dep_toks) =
+                                                            Lexer::new(&dep_src).tokenize_spanned()
+                                                        {
+                                                            let dep_syms =
+                                                                collect_symbols(&dep_src, &dep_toks);
+                                                            if let Some(sym) = dep_syms
+                                                                .iter()
+                                                                .find(|s| {
+                                                                    s.name == target_name
+                                                                        && s.owner.is_none()
+                                                                        && s.scope_start == 0
+                                                                })
+                                                            {
+                                                                let (sl, sc) = byte_offset_to_lsp(
+                                                                    &dep_src,
+                                                                    sym.span.start,
+                                                                );
+                                                                let (el, ec) = byte_offset_to_lsp(
+                                                                    &dep_src,
+                                                                    sym.span.end,
+                                                                );
+                                                                let dep_uri = format!(
+                                                                    "file://{}",
+                                                                    dep_canon.display()
+                                                                );
+                                                                return json!({
+                                                                    "uri": dep_uri,
+                                                                    "range": {
+                                                                        "start": {"line": sl, "character": sc},
+                                                                        "end": {"line": el, "character": ec}
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }

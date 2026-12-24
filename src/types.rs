@@ -1637,8 +1637,14 @@ impl Checker {
             self.check_trait_bounds(gp, concrete)?;
             map.insert(gp.name.clone(), concrete.clone());
         }
-        let parts: Vec<String> = type_args.iter().map(ty_mangle).collect();
-        let mangled = format!("{}__{}", name, parts.join("_"));
+        let parts: Vec<String> = type_args
+            .iter()
+            .map(|t| {
+                let m = ty_mangle(t);
+                format!("{}_{}", m.len(), m)
+            })
+            .collect();
+        let mangled = format!("{}__{}", name, parts.join("__"));
         if !self.instantiated_structs.borrow().contains_key(&mangled) {
             let fields: Vec<(String, Ty)> = gdef
                 .fields
@@ -1992,8 +1998,14 @@ impl Checker {
             self.check_trait_bounds(gp, concrete)?;
             map.insert(gp.name.clone(), concrete.clone());
         }
-        let parts: Vec<String> = type_args.iter().map(ty_mangle).collect();
-        let mangled = format!("{}__{}", name, parts.join("_"));
+        let parts: Vec<String> = type_args
+            .iter()
+            .map(|t| {
+                let m = ty_mangle(t);
+                format!("{}_{}", m.len(), m)
+            })
+            .collect();
+        let mangled = format!("{}__{}", name, parts.join("__"));
         let mut new_fn = gdef.clone();
         new_fn.name = mangled.clone();
         new_fn.type_params.clear();
@@ -4566,6 +4578,16 @@ impl Checker {
                             return Err(format!(
                                 "E0313: cannot borrow `{name}` as mutable while it is also used as method receiver `{method}`"
                             ));
+                        }
+                    }
+                    if matches!(strip_located(receiver), Expr::MutRef(_)) {
+                        for (name, sp) in &imm_b {
+                            if *name == recv_root {
+                                self.mark_error_span(*sp);
+                                return Err(format!(
+                                    "E0313: cannot borrow `{name}` as immutable while it is also mutably borrowed as method receiver `{method}`"
+                                ));
+                            }
                         }
                     }
                 }

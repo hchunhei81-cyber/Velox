@@ -117,6 +117,25 @@ pub struct CompileOptions {
     pub keep_c: bool,
 }
 
+pub fn check_and_lower_ir(src_path: &str) -> Result<crate::ir::IrProgram, String> {
+    let mut visited = HashSet::new();
+    let mut active = HashSet::new();
+    let (vx_files, h_files) = collect_files(Path::new(src_path), &mut visited, &mut active)?;
+    let (mut prog, _) = check_and_emit_c_mode(
+        &vx_files,
+        &h_files,
+        false,
+        crate::types::SafetyPolicy::default(),
+    )?;
+    let entry_origin = vx_files
+        .last()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    prog.fns
+        .retain(|f| f.name != "main" || f.origin == entry_origin);
+    crate::ir::lower_program(&prog)
+}
+
 pub fn check(src_path: &str) -> Result<(), String> {
     check_with_options(src_path, CompileOptions::default())
 }

@@ -214,7 +214,7 @@ fn tc_expr(state: i64, source: str, node: i64, vars: i64) -> i64 {
         let t2: i64 = tc_arg_type(state,source,b,2,vars);
 
         if str_eq(name,"print") || str_eq(name,"println") || str_eq(name,"write") {
-            if count == 1 { return 5; }
+            if count == 1 && (t0 == 1 || t0 == 2 || t0 == 3 || t0 == 4) { return 5; }
             return -1;
         }
 
@@ -410,8 +410,7 @@ fn tc_parallel_reduction(state: i64, source: str, lhs: i64, rhs: i64, vars: i64)
                     ast_node_data(nodes,left,1),ast_node_data(nodes,left,2));
                 if lp2 == list_i64_get(state,10) * 5 { return true; }
             } else {
-                if (reduction_type == 1 && ast_node_kind(nodes,left) == 20) ||
-                   (reduction_type == 2 && ast_node_kind(nodes,left) == 21) {
+                if reduction_type == 2 && ast_node_kind(nodes,left) == 21 {
                     return true;
                 }
             }
@@ -615,7 +614,7 @@ pub fn typecheck(state: i64, source: str, nodes: i64) -> bool {
     }
 
     declaration = ast_node_data(nodes,0,3);
-    while declaration >= 0 {
+    while declaration >= 0 && list_i64_get(state,1) == 0 {
         if ast_node_kind(nodes,declaration) == 1 {
             let name: i64 = ast_function_name(nodes,declaration);
             let ns: i64 = ast_node_data(nodes,name,1);
@@ -663,4 +662,71 @@ pub fn typecheck_error_code(state: i64) -> i64 {
 pub fn typecheck_error_data(state: i64, index: i64) -> i64 {
     if index == 0 { return list_i64_get(state,8); }
     return list_i64_get(state,9);
+}
+
+// Core standard library return type table (mirrors Rust stdlib_builtin_ret_ty).
+// Returns: 1=i64, 2=f64, 3=bool, 4=str, 5=void, -1=unknown.
+pub fn tc_stdlib_ret_ty(name: str) -> i64 {
+    if str_eq(name, "println") || str_eq(name, "print") { return 5; }
+    if str_eq(name, "str_len") || str_eq(name, "str_byte_at") { return 1; }
+    if str_eq(name, "str_eq") { return 3; }
+    if str_eq(name, "str_slice") || str_eq(name, "str_concat") { return 4; }
+    if str_eq(name, "read_file") { return 4; }
+    if str_eq(name, "write_file") { return 3; }
+    if str_eq(name, "fs_exists") || str_eq(name, "fs_remove") || str_eq(name, "fs_mkdir") { return 3; }
+    if str_eq(name, "fs_size") { return 1; }
+    if str_eq(name, "list_i64_new") || str_eq(name, "list_i64_get") || str_eq(name, "list_i64_len") { return 1; }
+    if str_eq(name, "list_i64_push") || str_eq(name, "list_i64_set") { return 5; }
+    return -1;
+}
+
+// Root variable extraction for Field projections (e.g. p.inner.x -> p).
+fn tc_root_var_node(nodes: i64, expr: i64) -> i64 {
+    let mut cur: i64 = expr;
+    while cur >= 0 {
+        let kind: i64 = ast_node_kind(nodes, cur);
+        if kind == 29 {
+            cur = ast_node_data(nodes, cur, 3);
+        } else {
+            if kind == 24 {
+                return cur;
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
+// Simplified exclusive borrow check (E0313) across a call's argument list.
+// Sets state error code to 313 if the same root variable appears in two
+// conflicting positions (conservative aliasing guard).
+pub fn tc_check_exclusive_borrows(state: i64, source: str, nodes: i64, args: i64) -> bool {
+    let seen_starts: i64 = list_i64_new();
+    let seen_ends: i64 = list_i64_new();
+    let mut arg: i64 = args;
+    while arg >= 0 {
+        let root: i64 = tc_root_var_node(nodes, arg);
+        if root >= 0 {
+            let rs: i64 = ast_node_data(nodes, root, 1);
+            let re: i64 = ast_node_data(nodes, root, 2);
+            let name: str = str_slice(source, rs, re);
+            let mut i: i64 = 0;
+            let count: i64 = list_i64_len(seen_starts);
+            while i < count {
+                let ps: i64 = list_i64_get(seen_starts, i);
+                let pe: i64 = list_i64_get(seen_ends, i);
+                if str_eq(name, str_slice(source, ps, pe)) {
+                    list_i64_set(state, 1, 1);
+                    list_i64_set(state, 2, rs);
+                    list_i64_set(state, 7, 313);
+                    return false;
+                }
+                i = i + 1;
+            }
+            list_i64_push(seen_starts, rs);
+            list_i64_push(seen_ends, re);
+        }
+        arg = ast_node_data(nodes, arg, 7);
+    }
+    return true;
 }

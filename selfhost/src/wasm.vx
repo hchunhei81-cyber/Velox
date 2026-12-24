@@ -1,0 +1,129 @@
+// Self-hosted WebAssembly binary emitter for Velox (Stage 1 subset compatible).
+// Uses list_i64_* and arithmetic so selfhost compiles itself with zero Rust/C/Clang.
+
+pub fn wasm_uleb128(val: i64) -> i64 {
+    let out: i64 = list_i64_new();
+    let mut v: i64 = val;
+    if v <= 0 {
+        list_i64_push(out, 0);
+        return out;
+    }
+    while v > 0 {
+        let mut byte: i64 = v % 128;
+        v = v / 128;
+        if v > 0 {
+            byte = byte + 128;
+        }
+        list_i64_push(out, byte);
+    }
+    return out;
+}
+
+pub fn wasm_append_all(dst: i64, src: i64) -> i64 {
+    let n: i64 = list_i64_len(src);
+    let mut i: i64 = 0;
+    while i < n {
+        list_i64_push(dst, list_i64_get(src, i));
+        i = i + 1;
+    }
+    return dst;
+}
+
+pub fn wasm_section(dst: i64, sec_id: i64, payload: i64) -> i64 {
+    list_i64_push(dst, sec_id);
+    let len_bytes: i64 = wasm_uleb128(list_i64_len(payload));
+    wasm_append_all(dst, len_bytes);
+    wasm_append_all(dst, payload);
+    return dst;
+}
+
+// Signed LEB128 encoder for WebAssembly i64.const immediates (Stage 1 subset, no bitwise ops).
+pub fn wasm_sleb128(val: i64) -> i64 {
+    let out: i64 = list_i64_new();
+    let mut v: i64 = val;
+    let mut more: bool = true;
+    while more {
+        let mut byte: i64 = v % 128;
+        if byte < 0 {
+            byte = byte + 128;
+        }
+        // Arithmetic shift right by 7 (floor division by 128)
+        let mut next: i64 = (v - byte) / 128;
+        let sign_bit_set: bool = byte >= 64;
+        if (next == 0 && !sign_bit_set) || (next == -1 && sign_bit_set) {
+            more = false;
+        } else {
+            byte = byte + 128;
+        }
+        list_i64_push(out, byte);
+        v = next;
+    }
+    return out;
+}
+
+// Emits a minimal valid WebAssembly module exporting `main() -> i64` returning a signed i64 constant.
+pub fn emit_wasm_const_main(result: i64) -> i64 {
+    let bytes: i64 = list_i64_new();
+    // Header: \0asm + version 1
+    list_i64_push(bytes, 0);
+    list_i64_push(bytes, 97);
+    list_i64_push(bytes, 115);
+    list_i64_push(bytes, 109);
+    list_i64_push(bytes, 1);
+    list_i64_push(bytes, 0);
+    list_i64_push(bytes, 0);
+    list_i64_push(bytes, 0);
+
+    // Type section (id=1): 1 func type () -> i64 (0x7E)
+    let type_sec: i64 = list_i64_new();
+    list_i64_push(type_sec, 1);
+    list_i64_push(type_sec, 96);
+    list_i64_push(type_sec, 0);
+    list_i64_push(type_sec, 1);
+    list_i64_push(type_sec, 126);
+    wasm_section(bytes, 1, type_sec);
+
+    // Function section (id=3): 1 func of type 0
+    let func_sec: i64 = list_i64_new();
+    list_i64_push(func_sec, 1);
+    list_i64_push(func_sec, 0);
+    wasm_section(bytes, 3, func_sec);
+
+    // Export section (id=7): export "main" (kind=0, index=0)
+    let exp_sec: i64 = list_i64_new();
+    list_i64_push(exp_sec, 1);
+    list_i64_push(exp_sec, 4);
+    list_i64_push(exp_sec, 109);
+    list_i64_push(exp_sec, 97);
+    list_i64_push(exp_sec, 105);
+    list_i64_push(exp_sec, 110);
+    list_i64_push(exp_sec, 0);
+    list_i64_push(exp_sec, 0);
+    wasm_section(bytes, 7, exp_sec);
+
+    // Code section (id=10): 0 locals, i64.const <result>, end (0x0B)
+    let body: i64 = list_i64_new();
+    list_i64_push(body, 0);
+    list_i64_push(body, 66);
+    let imm: i64 = wasm_sleb128(result);
+    wasm_append_all(body, imm);
+    list_i64_push(body, 11);
+
+    let code_sec: i64 = list_i64_new();
+    list_i64_push(code_sec, 1);
+    wasm_append_all(code_sec, wasm_uleb128(list_i64_len(body)));
+    wasm_append_all(code_sec, body);
+    wasm_section(bytes, 10, code_sec);
+
+    return bytes;
+}
+
+pub fn wasm_selfhost_check() -> bool {
+    let wasm: i64 = emit_wasm_const_main(42);
+    if list_i64_get(wasm, 0) != 0 { return false; }
+    if list_i64_get(wasm, 1) != 97 { return false; }
+    if list_i64_get(wasm, 2) != 115 { return false; }
+    if list_i64_get(wasm, 3) != 109 { return false; }
+    if list_i64_len(wasm) <= 20 { return false; }
+    return true;
+}

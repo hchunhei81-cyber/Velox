@@ -3,10 +3,19 @@ import "ast.vx";
 import "parser.vx";
 import "types.vx";
 import "codegen.vx";
+import "ir.vx";
+import "wasm.vx";
 import "driver.vx";
 
 fn main() {
     println("Velox Stage 1 Compiler");
+    if wasm_selfhost_check() {
+        let smoke_wasm: i64 = compile_source_wasm("fn main() -> i64 { return 20 + 22; }", 0);
+        let n: i64 = list_i64_len(smoke_wasm);
+        if n > 20 && list_i64_get(smoke_wasm, n - 2) == 42 {
+            println("WASM BACKEND READY");
+        }
+    }
     if compile_file("selfhost/src/main.vx", "/tmp/velox-bootstrap/stage3") {
         println("COMPILATION PASSED");
     } else {

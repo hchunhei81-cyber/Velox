@@ -50,7 +50,18 @@ fn fmt_generics(params: &[GenericParam]) -> String {
 }
 
 pub fn generate_markdown(src: &str, title: &str) -> Result<String, String> {
-    let toks = lexer::Lexer::new(src).tokenize()?;
+    let masked: String = src
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("import \"") {
+                ""
+            } else {
+                l
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let toks = lexer::Lexer::new(&masked).tokenize()?;
     let prog: Program = parser::Parser::new(toks).program()?;
 
     let mut md = format!("# {} API Documentation\n\n", title);

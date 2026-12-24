@@ -449,6 +449,40 @@ impl Lowerer {
                 Ok(dst)
             }
             Expr::Bin(lhs, op, rhs) => {
+                if matches!(op, crate::ast::BinOp::And) {
+                    let l = self.lower_expr(lhs)?;
+                    let dst = self.alloc_reg();
+                    let false_lbl = self.alloc_label();
+                    let end_lbl = self.alloc_label();
+                    self.insts.push(IrInst::JumpIfFalse {
+                        cond: l,
+                        target: false_lbl,
+                    });
+                    let r = self.lower_expr(rhs)?;
+                    self.insts.push(IrInst::Move { dst, src: r });
+                    self.insts.push(IrInst::Jump { target: end_lbl });
+                    self.insts.push(IrInst::Label { id: false_lbl });
+                    self.insts.push(IrInst::ConstBool { dst, val: false });
+                    self.insts.push(IrInst::Label { id: end_lbl });
+                    return Ok(dst);
+                }
+                if matches!(op, crate::ast::BinOp::Or) {
+                    let l = self.lower_expr(lhs)?;
+                    let dst = self.alloc_reg();
+                    let rhs_lbl = self.alloc_label();
+                    let end_lbl = self.alloc_label();
+                    self.insts.push(IrInst::JumpIfFalse {
+                        cond: l,
+                        target: rhs_lbl,
+                    });
+                    self.insts.push(IrInst::ConstBool { dst, val: true });
+                    self.insts.push(IrInst::Jump { target: end_lbl });
+                    self.insts.push(IrInst::Label { id: rhs_lbl });
+                    let r = self.lower_expr(rhs)?;
+                    self.insts.push(IrInst::Move { dst, src: r });
+                    self.insts.push(IrInst::Label { id: end_lbl });
+                    return Ok(dst);
+                }
                 let l = self.lower_expr(lhs)?;
                 let r = self.lower_expr(rhs)?;
                 let dst = self.alloc_reg();

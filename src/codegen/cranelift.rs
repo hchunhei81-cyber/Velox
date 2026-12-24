@@ -19,10 +19,23 @@ extern "C" fn velox_jit_println_bool(val: i8) {
     println!("{}", val != 0);
 }
 
+extern "C" fn velox_jit_println_empty() {
+    println!();
+}
+
 fn ir_ty_to_cl(ty: IrTy) -> Type {
     match ty {
         IrTy::Bool => I8,
         _ => I64,
+    }
+}
+
+fn check_cl_ty(ty: IrTy) -> Result<(), String> {
+    match ty {
+        IrTy::I64 | IrTy::Bool | IrTy::Void => Ok(()),
+        other => Err(format!(
+            "cranelift backend does not yet support type `{other:?}`; use --backend=vm or --backend=c"
+        )),
     }
 }
 
@@ -35,15 +48,22 @@ pub fn run_jit(program: &IrProgram) -> Result<(), String> {
     flag_builder
         .set("is_pic", "false")
         .map_err(|e| format!("cranelift flag error: {e}"))?;
-    let isa_builder = cranelift_native::builder()
-        .map_err(|e| format!("cranelift native target error: {e}"))?;
+    let isa_builder =
+        cranelift_native::builder().map_err(|e| format!("cranelift native target error: {e}"))?;
     let isa = isa_builder
         .finish(settings::Flags::new(flag_builder))
         .map_err(|e| format!("cranelift isa error: {e}"))?;
 
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
     builder.symbol("velox_jit_println_i64", velox_jit_println_i64 as *const u8);
-    builder.symbol("velox_jit_println_bool", velox_jit_println_bool as *const u8);
+    builder.symbol(
+        "velox_jit_println_bool",
+        velox_jit_println_bool as *const u8,
+    );
+    builder.symbol(
+        "velox_jit_println_empty",
+        velox_jit_println_empty as *const u8,
+    );
 
     let mut module = JITModule::new(builder);
     let mut ctx = module.make_context();
@@ -62,13 +82,20 @@ pub fn run_jit(program: &IrProgram) -> Result<(), String> {
         .declare_function("velox_jit_println_bool", Linkage::Import, &sig_print_bool)
         .map_err(|e| format!("cranelift declare error: {e}"))?;
 
+    let sig_print_empty = module.make_signature();
+    let print_empty_id = module
+        .declare_function("velox_jit_println_empty", Linkage::Import, &sig_print_empty)
+        .map_err(|e| format!("cranelift declare error: {e}"))?;
+
     // Pass 1: declare all user functions
     let mut func_ids: HashMap<String, (FuncId, IrTy)> = HashMap::new();
     for f in &program.fns {
         let mut sig = module.make_signature();
         for (_, ty, _) in &f.params {
+            check_cl_ty(*ty)?;
             sig.params.push(AbiParam::new(ir_ty_to_cl(*ty)));
         }
+        check_cl_ty(f.ret)?;
         if f.ret != IrTy::Void {
             sig.returns.push(AbiParam::new(ir_ty_to_cl(f.ret)));
         }
@@ -88,6 +115,7 @@ pub fn run_jit(program: &IrProgram) -> Result<(), String> {
             &func_ids,
             print_i64_id,
             print_bool_id,
+            print_empty_id,
         )?;
     }
 
@@ -113,11 +141,15 @@ fn compile_fn(
     func_ids: &HashMap<String, (FuncId, IrTy)>,
     print_i64_id: FuncId,
     print_bool_id: FuncId,
+    print_empty_id: FuncId,
 ) -> Result<(), String> {
     ctx.func.signature.params.clear();
     ctx.func.signature.returns.clear();
     for (_, ty, _) in &f.params {
-        ctx.func.signature.params.push(AbiParam::new(ir_ty_to_cl(*ty)));
+        ctx.func
+            .signature
+            .params
+            .push(AbiParam::new(ir_ty_to_cl(*ty)));
     }
     if f.ret != IrTy::Void {
         ctx.func
@@ -248,8 +280,32 @@ fn compile_fn(
                     IrBinOp::Add => fb.ins().iadd(l, r),
                     IrBinOp::Sub => fb.ins().isub(l, r),
                     IrBinOp::Mul => fb.ins().imul(l, r),
-                    IrBinOp::Div => fb.ins().sdiv(l, r),
-                    IrBinOp::Mod => fb.ins().srem(l, r),
+                    IrBinOp::Div => {
+                        fb.ins()
+                            .trapz(r, cranelift_codegen::ir::TrapCode::INTEGER_DIVISION_BY_ZERO);
+                        let min_v = fb.ins().iconst(I64, i64::MIN);
+                        let neg1 = fb.ins().iconst(I64, -1);
+                        let is_min = fb.ins().icmp(IntCC::Equal, l, min_v);
+                        let is_neg1 = fb.ins().icmp(IntCC::Equal, r, neg1);
+                        let is_ovf = fb.ins().band(is_min, is_neg1);
+                        fb.ins()
+                            .trapnz(is_ovf, cranelift_codegen::ir::TrapCode::INTEGER_OVERFLOW);
+                        fb.ins().sdiv(l, r)
+                    }
+                    IrBinOp::Mod => {
+                        fb.ins()
+                            .trapz(r, cranelift_codegen::ir::TrapCode::INTEGER_DIVISION_BY_ZERO);
+                        let min_v = fb.ins().iconst(I64, i64::MIN);
+                        let neg1 = fb.ins().iconst(I64, -1);
+                        let one = fb.ins().iconst(I64, 1);
+                        let zero = fb.ins().iconst(I64, 0);
+                        let is_min = fb.ins().icmp(IntCC::Equal, l, min_v);
+                        let is_neg1 = fb.ins().icmp(IntCC::Equal, r, neg1);
+                        let is_ovf = fb.ins().band(is_min, is_neg1);
+                        let safe_r = fb.ins().select(is_ovf, one, r);
+                        let rem = fb.ins().srem(l, safe_r);
+                        fb.ins().select(is_ovf, zero, rem)
+                    }
                     IrBinOp::BitAnd | IrBinOp::And => fb.ins().band(l, r),
                     IrBinOp::BitOr | IrBinOp::Or => fb.ins().bor(l, r),
                     IrBinOp::BitXor => fb.ins().bxor(l, r),
@@ -265,7 +321,10 @@ fn compile_fn(
                 fb.def_var(vars[dst], out);
             }
             IrInst::Call { dst, name, args } => {
-                if name == "println" && args.len() == 1 {
+                if name == "println" && args.is_empty() {
+                    let fref = module.declare_func_in_func(print_empty_id, fb.func);
+                    fb.ins().call(fref, &[]);
+                } else if name == "println" && args.len() == 1 {
                     let arg_reg = args[0];
                     let v = fb.use_var(vars[&arg_reg]);
                     let ty = *reg_ty.get(&arg_reg).unwrap_or(&I64);
@@ -310,6 +369,10 @@ fn compile_fn(
                     (Some(r), rt) if rt != IrTy::Void => {
                         let v = fb.use_var(vars[r]);
                         fb.ins().return_(&[v]);
+                    }
+                    (None, rt) if rt != IrTy::Void => {
+                        let zero = fb.ins().iconst(ir_ty_to_cl(rt), 0);
+                        fb.ins().return_(&[zero]);
                     }
                     _ => {
                         fb.ins().return_(&[]);

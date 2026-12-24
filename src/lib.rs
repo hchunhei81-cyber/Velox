@@ -232,6 +232,11 @@ fn load_imported_vx_decls(
                 out.std_imports.push(si);
             }
         }
+        for pi in imp_prog.python_imports {
+            if !out.python_imports.contains(&pi) {
+                out.python_imports.push(pi);
+            }
+        }
     }
 }
 
@@ -297,9 +302,23 @@ pub fn analyze_source(source: &str, origin: &str) -> Result<(), AnalysisDiagnost
 
     let mut checker = types::Checker::new();
     if let Err(message) = checker.check(&program) {
+        let checker_origin = checker.last_error_origin();
+        let same_origin = checker_origin.as_deref().is_none_or(|err_o| {
+            err_o == origin
+                || origin_to_file_path(origin).is_some_and(|fp| {
+                    let canon = std::fs::canonicalize(&fp).unwrap_or(fp);
+                    canon.to_string_lossy() == err_o
+                })
+        });
         return Err(match checker.last_error_span() {
-            Some(span) => AnalysisDiagnostic::at_source_span(message, span, source),
-            None => AnalysisDiagnostic::from_message(message),
+            Some(span) if same_origin => AnalysisDiagnostic::at_source_span(message, span, source),
+            _ => {
+                let mut msg = message;
+                if let Some(err_o) = checker_origin.filter(|_| !same_origin) {
+                    msg = format!("{} (in `{}`)", msg, err_o);
+                }
+                AnalysisDiagnostic::from_message(msg)
+            }
         });
     }
 

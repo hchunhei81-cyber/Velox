@@ -45,6 +45,57 @@ fn cg_type(source: str, nodes: i64, node: i64) -> str {
     return cg_mangle("vxt_", name);
 }
 
+fn cg_find_local_type(source: str, nodes: i64, block: i64,
+                       target: str, params: i64, root_body: i64) -> str {
+    if block < 0 { return ""; }
+    let mut statement: i64 = cg_node(nodes, block, 3);
+    while statement >= 0 {
+        let sk: i64 = cg_node(nodes, statement, 0);
+        if sk == 6 {
+            let name_start: i64 = cg_node(nodes, statement, 6);
+            let mut name_end: i64 = name_start;
+            while name_end < str_len(source) &&
+                ((str_byte_at(source, name_end) >= 48 && str_byte_at(source, name_end) <= 57) ||
+                 (str_byte_at(source, name_end) >= 65 && str_byte_at(source, name_end) <= 90) ||
+                 (str_byte_at(source, name_end) >= 97 && str_byte_at(source, name_end) <= 122) ||
+                 str_byte_at(source, name_end) == 95) {
+                name_end = name_end + 1;
+            }
+            if str_eq(target, cg_slice(source, name_start, name_end)) {
+                let declared: i64 = cg_node(nodes, statement, 4);
+                if declared >= 0 { return cg_type(source, nodes, declared); }
+                return cg_infer_type(source, nodes, cg_node(nodes, statement, 5), params, root_body);
+            }
+        }
+        if sk == 10 {
+            let hit: str = cg_find_local_type(source, nodes, cg_node(nodes, statement, 4), target, params, root_body);
+            if str_len(hit) > 0 { return hit; }
+            let hit2: str = cg_find_local_type(source, nodes, cg_node(nodes, statement, 5), target, params, root_body);
+            if str_len(hit2) > 0 { return hit2; }
+        }
+        if sk == 11 {
+            let hit: str = cg_find_local_type(source, nodes, cg_node(nodes, statement, 4), target, params, root_body);
+            if str_len(hit) > 0 { return hit; }
+        }
+        if sk == 12 || sk == 13 {
+            let lstart: i64 = cg_node(nodes, statement, 6);
+            let mut lend: i64 = lstart;
+            while lend < str_len(source) &&
+                ((str_byte_at(source, lend) >= 48 && str_byte_at(source, lend) <= 57) ||
+                 (str_byte_at(source, lend) >= 65 && str_byte_at(source, lend) <= 90) ||
+                 (str_byte_at(source, lend) >= 97 && str_byte_at(source, lend) <= 122) ||
+                 str_byte_at(source, lend) == 95) {
+                lend = lend + 1;
+            }
+            if str_eq(target, cg_slice(source, lstart, lend)) { return "int64_t"; }
+            let hit: str = cg_find_local_type(source, nodes, cg_node(nodes, statement, 5), target, params, root_body);
+            if str_len(hit) > 0 { return hit; }
+        }
+        statement = cg_node(nodes, statement, 7);
+    }
+    return "";
+}
+
 fn cg_infer_type(source: str, nodes: i64, node: i64,
                    params: i64, body: i64) -> str {
     if node < 0 { return "int64_t"; }
@@ -66,26 +117,8 @@ fn cg_infer_type(source: str, nodes: i64, node: i64,
             param = cg_node(nodes,param,7);
         }
 
-        let mut statement: i64 = cg_node(nodes,body,3);
-        while statement >= 0 {
-            if cg_node(nodes,statement,0) == 6 {
-                let name_start: i64 = cg_node(nodes,statement,6);
-                let mut name_end: i64 = name_start;
-                while name_end < str_len(source) &&
-                    ((str_byte_at(source,name_end) >= 48 && str_byte_at(source,name_end) <= 57) ||
-                     (str_byte_at(source,name_end) >= 65 && str_byte_at(source,name_end) <= 90) ||
-                     (str_byte_at(source,name_end) >= 97 && str_byte_at(source,name_end) <= 122) ||
-                     str_byte_at(source,name_end) == 95) {
-                    name_end = name_end + 1;
-                }
-                if str_eq(cg_slice(source,start,end),cg_slice(source,name_start,name_end)) {
-                    let declared: i64 = cg_node(nodes,statement,4);
-                    if declared >= 0 { return cg_type(source,nodes,declared); }
-                    return cg_infer_type(source,nodes,cg_node(nodes,statement,5),params,body);
-                }
-            }
-            statement = cg_node(nodes,statement,7);
-        }
+        let found_local: str = cg_find_local_type(source, nodes, body, cg_slice(source, start, end), params, body);
+        if str_len(found_local) > 0 { return found_local; }
         return "int64_t";
     }
 
@@ -291,23 +324,44 @@ fn cg_expr(source: str, nodes: i64, node: i64, params: i64, body: i64) -> str {
         let mut current: i64 = args;
         let mut first: i64 = 1;
 
-        if str_eq(name, "print") || str_eq(name, "println") {
+        if str_eq(name, "write") {
             if current < 0 { return "((void)0)"; }
             let value: str = cg_expr(source, nodes, current, params, body);
             let value_type: str = cg_infer_type(source,nodes,current,params,body);
             if str_eq(value_type,"velox_str") {
-                return str_concat("printf(\"%s\\n\", ", str_concat(value, ")"));
+                return str_concat("printf(\"%s\", ", str_concat(value, ")"));
             }
             if str_eq(value_type,"double") {
-                return str_concat("printf(\"%.17g\\n\", (double)(",
+                return str_concat("printf(\"%.17g\", (double)(",
                     str_concat(value, "))"));
             }
             if str_eq(value_type,"bool") {
-                return str_concat("printf(\"%s\\n\", (", str_concat(
+                return str_concat("printf(\"%s\", (", str_concat(
                     value, ") ? \"true\" : \"false\")"));
             }
-            return str_concat("printf(\"%lld\\n\", (long long)(",
+            return str_concat("printf(\"%lld\", (long long)(",
                 str_concat(value, "))"));
+        }
+
+        if str_eq(name, "print") || str_eq(name, "println") || str_eq(name, "write") {
+            if current < 0 { return "((void)0)"; }
+            let value: str = cg_expr(source, nodes, current, params, body);
+            let value_type: str = cg_infer_type(source,nodes,current,params,body);
+            let is_ln: bool = str_eq(name, "println");
+            if str_eq(value_type,"velox_str") {
+                if is_ln { return str_concat("printf(\"%s\\n\", ", str_concat(value, ")")); }
+                return str_concat("printf(\"%s\", ", str_concat(value, ")"));
+            }
+            if str_eq(value_type,"double") {
+                if is_ln { return str_concat("printf(\"%.17g\\n\", (double)(", str_concat(value, "))")); }
+                return str_concat("printf(\"%.17g\", (double)(", str_concat(value, "))"));
+            }
+            if str_eq(value_type,"bool") {
+                if is_ln { return str_concat("printf(\"%s\\n\", (", str_concat(value, ") ? \"true\" : \"false\")")); }
+                return str_concat("printf(\"%s\", (", str_concat(value, ") ? \"true\" : \"false\")"));
+            }
+            if is_ln { return str_concat("printf(\"%lld\\n\", (long long)(", str_concat(value, "))")); }
+            return str_concat("printf(\"%lld\", (long long)(", str_concat(value, "))"));
         }
 
         if str_eq(name, "list_i64_new") {
@@ -392,11 +446,13 @@ fn cg_reduction_has(items: str, name: str) -> bool {
     return false;
 }
 
-fn cg_parallel_reduction(source: str, nodes: i64, body_node: i64) -> str {
-    let mut result: str = "";
+fn cg_parallel_reduction_into(source: str, nodes: i64, body_node: i64, acc: str) -> str {
+    if body_node < 0 { return acc; }
+    let mut result: str = acc;
     let mut statement: i64 = cg_node(nodes,body_node,3);
     while statement >= 0 {
-        if cg_node(nodes,statement,0) == 7 {
+        let sk: i64 = cg_node(nodes,statement,0);
+        if sk == 7 {
             let lhs: i64 = cg_node(nodes,statement,3);
             let rhs: i64 = cg_node(nodes,statement,4);
             if lhs >= 0 && rhs >= 0 &&
@@ -432,9 +488,23 @@ fn cg_parallel_reduction(source: str, nodes: i64, body_node: i64) -> str {
                 }
             }
         }
+        if sk == 10 {
+            result = cg_parallel_reduction_into(source,nodes,cg_node(nodes,statement,4),result);
+            result = cg_parallel_reduction_into(source,nodes,cg_node(nodes,statement,5),result);
+        }
+        if sk == 11 {
+            result = cg_parallel_reduction_into(source,nodes,cg_node(nodes,statement,4),result);
+        }
+        if sk == 12 || sk == 13 {
+            result = cg_parallel_reduction_into(source,nodes,cg_node(nodes,statement,5),result);
+        }
         statement = cg_node(nodes,statement,7);
     }
     return result;
+}
+
+fn cg_parallel_reduction(source: str, nodes: i64, body_node: i64) -> str {
+    return cg_parallel_reduction_into(source,nodes,body_node,"");
 }
 
 fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64, is_main: bool) -> str {
@@ -532,18 +602,18 @@ fn cg_stmt(source: str, nodes: i64, node: i64, params: i64, body: i64, is_main: 
         }
         let name: str = cg_mangle("vxv_",
             cg_slice(source, name_start, name_end));
-        let mut loop_head: str = "    for (int64_t ";
+        let mut loop_head: str = "    { int64_t velox_for_end = ";
+        loop_head = str_concat(loop_head, to);
+        loop_head = str_concat(loop_head, "; for (int64_t ");
         loop_head = str_concat(loop_head, name);
         loop_head = str_concat(loop_head, " = ");
         loop_head = str_concat(loop_head, from);
         loop_head = str_concat(loop_head, "; ");
         loop_head = str_concat(loop_head, name);
-        loop_head = str_concat(loop_head, " < ");
-        loop_head = str_concat(loop_head, to);
-        loop_head = str_concat(loop_head, "; ");
+        loop_head = str_concat(loop_head, " < velox_for_end; ");
         loop_head = str_concat(loop_head, name);
         loop_head = str_concat(loop_head, "++) ");
-        return str_concat(loop_head, loop_body);
+        return str_concat(str_concat(loop_head, loop_body), "    }\n");
     }
     if kind == 13 {
         let from: str = cg_expr(source, nodes, cg_node(nodes, node, 3), params, body);

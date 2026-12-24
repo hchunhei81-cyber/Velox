@@ -1,0 +1,75 @@
+// Self-hosted Typed Three-Address IR for Velox (Stage 1 subset compatible).
+// Uses only core types, structs, and list_i64_* so selfhost compiles itself.
+
+pub struct IrInst {
+    op: i64,
+    dst: i64,
+    a: i64,
+    b: i64,
+    text: str,
+}
+
+// IR opcodes:
+// 1 = CONST_I64, 2 = CONST_BOOL, 3 = CONST_STR, 4 = MOVE
+// 10 = ADD, 11 = SUB, 12 = MUL, 13 = DIV, 14 = MOD
+// 20 = EQ, 21 = NE, 22 = LT, 23 = LE, 24 = GT, 25 = GE
+// 30 = LABEL, 31 = JMP, 32 = JMP_IF_FALSE, 33 = RET
+
+pub fn ir_const_i64(dst: i64, val: i64) -> IrInst {
+    return IrInst { op: 1, dst: dst, a: val, b: 0, text: "" };
+}
+
+pub fn ir_const_bool(dst: i64, val: i64) -> IrInst {
+    return IrInst { op: 2, dst: dst, a: val, b: 0, text: "" };
+}
+
+pub fn ir_const_str(dst: i64, val: str) -> IrInst {
+    return IrInst { op: 3, dst: dst, a: 0, b: 0, text: val };
+}
+
+pub fn ir_move(dst: i64, src: i64) -> IrInst {
+    return IrInst { op: 4, dst: dst, a: src, b: 0, text: "" };
+}
+
+pub fn ir_bin(op: i64, dst: i64, lhs: i64, rhs: i64) -> IrInst {
+    return IrInst { op: op, dst: dst, a: lhs, b: rhs, text: "" };
+}
+
+pub fn ir_label(id: i64) -> IrInst {
+    return IrInst { op: 30, dst: id, a: 0, b: 0, text: "" };
+}
+
+pub fn ir_jmp(target: i64) -> IrInst {
+    return IrInst { op: 31, dst: target, a: 0, b: 0, text: "" };
+}
+
+pub fn ir_jmp_if_false(cond: i64, target: i64) -> IrInst {
+    return IrInst { op: 32, dst: cond, a: target, b: 0, text: "" };
+}
+
+pub fn ir_ret(reg: i64) -> IrInst {
+    return IrInst { op: 33, dst: reg, a: 0, b: 0, text: "" };
+}
+
+pub fn ir_op_name(op: i64) -> str {
+    if op == 1 { return "const.i64"; }
+    if op == 2 { return "const.bool"; }
+    if op == 3 { return "const.str"; }
+    if op == 4 { return "move"; }
+    if op == 10 { return "add"; }
+    if op == 11 { return "sub"; }
+    if op == 12 { return "mul"; }
+    if op == 13 { return "div"; }
+    if op == 14 { return "mod"; }
+    if op == 20 { return "eq"; }
+    if op == 21 { return "ne"; }
+    if op == 22 { return "lt"; }
+    if op == 23 { return "le"; }
+    if op == 24 { return "gt"; }
+    if op == 25 { return "ge"; }
+    if op == 30 { return "label"; }
+    if op == 31 { return "jmp"; }
+    if op == 32 { return "jmp_if_false"; }
+    if op == 33 { return "ret"; }
+    return "unknown";
+}

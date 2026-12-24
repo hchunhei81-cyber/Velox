@@ -211,6 +211,8 @@ import "ast.vx";
 import "parser.vx";
 import "types.vx";
 import "codegen.vx";
+import "ir.vx";
+import "wasm.vx";
 import "driver.vx";
 
 fn main() {

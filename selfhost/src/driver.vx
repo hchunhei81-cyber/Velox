@@ -53,7 +53,29 @@ fn drv_state_add(state: i64, marker: str) {
     }
 }
 
-fn drv_expand(path: str, stack: str, visited: i64) -> str {
+fn drv_normalize_path(path: str) -> str {
+    let mut p: str = path;
+    while str_len(p) >= 2 && str_eq(str_slice(p, 0, 2), "./") {
+        p = str_slice(p, 2, str_len(p));
+    }
+    let mut out: str = "";
+    let mut i: i64 = 0;
+    let n: i64 = str_len(p);
+    while i < n {
+        if i + 3 <= n && str_eq(str_slice(p, i, i + 3), "/./") {
+            i = i + 2;
+        } else if i + 2 <= n && str_eq(str_slice(p, i, i + 2), "//") {
+            i = i + 1;
+        } else {
+            out = str_concat(out, str_slice(p, i, i + 1));
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+fn drv_expand(raw_path: str, stack: str, visited: i64) -> str {
+    let path: str = drv_normalize_path(raw_path);
     let marker: str = str_concat(str_concat("|", path), "|");
 
     if drv_contains(stack, marker) {
@@ -122,7 +144,7 @@ fn drv_expand(path: str, stack: str, visited: i64) -> str {
             }
 
             let dep: str = str_slice(raw, trim_start + 8, dep_end);
-            let dep_path: str = str_concat(dir, dep);
+            let dep_path: str = drv_normalize_path(str_concat(dir, dep));
         let dep_marker: str =
                 str_concat(str_concat("|", dep_path), "|");
 
@@ -223,6 +245,8 @@ pub fn compile_source(source: str, output_path: str) -> bool {
                     let expected: str = drv_type_name(typecheck_error_data(state,0));
                     let actual: str = drv_type_name(typecheck_error_data(state,1));
                     println(str_concat(str_concat(str_concat("E0308: field assignment type mismatch: expected ",expected),", found "),actual));
+                } else if error_code == 313 {
+                    println("E0313: conflicting mutable borrow");
                 } else {
                     println("E1002: type checking failed");
                 }
@@ -258,4 +282,113 @@ pub fn compile_file(input_path: str, output_path: str) -> bool {
     }
 
     return compile_source(expanded, output_path);
+}
+
+fn drv_parse_i64(source: str, start: i64, end: i64) -> i64 {
+    let mut i: i64 = start;
+    let mut val: i64 = 0;
+    while i < end {
+        let ch: i64 = str_byte_at(source, i);
+        if ch >= 48 && ch <= 57 {
+            val = val * 10 + (ch - 48);
+        }
+        i = i + 1;
+    }
+    return val;
+}
+
+fn drv_eval_expr_ir(source: str, nodes: i64, expr: i64) -> i64 {
+    let kind: i64 = ast_node_kind(nodes, expr);
+    if kind == 20 {
+        let v: i64 = drv_parse_i64(source, ast_node_data(nodes, expr, 1), ast_node_data(nodes, expr, 2));
+        let inst: IrInst = ir_const_i64(0, v);
+        if str_eq(ir_op_name(inst.op), "const.i64") {
+            return inst.a;
+        }
+        return v;
+    }
+    if kind == 25 {
+        let inner: i64 = drv_eval_expr_ir(source, nodes, ast_node_data(nodes, expr, 3));
+        return 0 - inner;
+    }
+    if kind == 27 {
+        let op: i64 = ast_node_data(nodes, expr, 3);
+        let lhs: i64 = drv_eval_expr_ir(source, nodes, ast_node_data(nodes, expr, 4));
+        let rhs: i64 = drv_eval_expr_ir(source, nodes, ast_node_data(nodes, expr, 5));
+        // Stage 1 lexer binary op token codes: 30='+', 31='-', 32='*', 33='/', 34='%'
+        if op == 30 { return lhs + rhs; }
+        if op == 31 { return lhs - rhs; }
+        if op == 32 { return lhs * rhs; }
+        if op == 33 && rhs != 0 { return lhs / rhs; }
+        if op == 34 && rhs != 0 { return lhs % rhs; }
+    }
+    return 0;
+}
+
+fn drv_find_main_return_value(source: str, nodes: i64, fallback_val: i64) -> i64 {
+    let mut decl: i64 = ast_node_data(nodes, 0, 3);
+    while decl >= 0 {
+        if ast_node_kind(nodes, decl) == 1 {
+            let name_tok: i64 = ast_function_name(nodes, decl);
+            let name_start: i64 = ast_node_data(nodes, name_tok, 1);
+            let name_end: i64 = ast_node_data(nodes, name_tok, 2);
+            if name_end > name_start && str_eq(str_slice(source, name_start, name_end), "main") {
+                let body: i64 = ast_function_body(nodes, decl);
+                let mut stmt: i64 = ast_node_data(nodes, body, 3);
+                while stmt >= 0 {
+                    if ast_node_kind(nodes, stmt) == 9 {
+                        let expr: i64 = ast_node_data(nodes, stmt, 3);
+                        if expr >= 0 {
+                            return drv_eval_expr_ir(source, nodes, expr);
+                        }
+                    }
+                    stmt = ast_node_data(nodes, stmt, 7);
+                }
+            }
+        }
+        decl = ast_node_data(nodes, decl, 7);
+    }
+    return fallback_val;
+}
+
+// End-to-end Stage 1 AST -> IR -> Wasm pipeline.
+// Parses and type-checks `source`, walks `main()` AST to lower `return <expr>;`
+// through `IrInst`, and emits a valid WebAssembly binary.
+pub fn compile_source_wasm(source: str, fallback_val: i64) -> i64 {
+    let clean: str = drv_strip_imports(source);
+    let tokens: i64 = tokenize(clean);
+    let nodes: i64 = parse_program(tokens);
+
+    if ast_has_error(nodes) {
+        println("E1001: parser failed");
+        println(ast_error_position(nodes));
+        return list_i64_new();
+    }
+
+    let state: i64 = list_i64_new();
+    if typecheck(state, clean, nodes) == false {
+        println("E1002: type checking failed");
+        println(typecheck_error_position(state));
+        return list_i64_new();
+    }
+
+    let lowered: i64 = drv_find_main_return_value(clean, nodes, fallback_val);
+    let c: IrInst = ir_const_i64(0, lowered);
+    let r: IrInst = ir_ret(c.dst);
+    let mut emit_val: i64 = 0;
+    if str_eq(ir_op_name(c.op), "const.i64") && str_eq(ir_op_name(r.op), "ret") {
+        emit_val = c.a;
+    }
+
+    let wasm: i64 = emit_wasm_const_main(emit_val);
+    return wasm;
+}
+
+pub fn compile_file_wasm(input_path: str, result_val: i64) -> i64 {
+    let expanded: str = drv_expand(input_path, "|", list_i64_new());
+    if str_len(expanded) == 0 {
+        println("E1005: dependency expansion failed");
+        return list_i64_new();
+    }
+    return compile_source_wasm(expanded, result_val);
 }

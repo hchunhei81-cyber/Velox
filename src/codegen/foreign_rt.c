@@ -131,8 +131,8 @@ static bool velox_j_parse_f64(const char **p, double *out) {
 
 static bool velox_j_parse_bool(const char **p, bool *out) {
     velox_j_ws(p);
-    if (strncmp(*p, "true", 4) == 0) { *out = true; *p += 4; return true; }
-    if (strncmp(*p, "false", 5) == 0) { *out = false; *p += 5; return true; }
+    if (strncmp(*p, "true", 4) == 0 && !isalnum((unsigned char)(*p)[4]) && (*p)[4] != '_') { *out = true; *p += 4; return true; }
+    if (strncmp(*p, "false", 5) == 0 && !isalnum((unsigned char)(*p)[5]) && (*p)[5] != '_') { *out = false; *p += 5; return true; }
     return false;
 }
 
@@ -155,7 +155,16 @@ static bool velox_j_parse_str(const char **p, char **out) {
             else if (e == 't') velox_jbuf_ch(&b, '\t');
             else if (e == 'u') {
                 unsigned code = 0;
-                if (sscanf(*p, "%4x", &code) != 1) { free(b.data); return false; }
+                for (int hi = 0; hi < 4; hi++) {
+                    unsigned char hc = (unsigned char)(*p)[hi];
+                    if (hc == '\0') { free(b.data); return false; }
+                    unsigned d = 0;
+                    if (hc >= '0' && hc <= '9') d = (unsigned)(hc - '0');
+                    else if (hc >= 'a' && hc <= 'f') d = (unsigned)(hc - 'a' + 10);
+                    else if (hc >= 'A' && hc <= 'F') d = (unsigned)(hc - 'A' + 10);
+                    else { free(b.data); return false; }
+                    code = (code << 4) | d;
+                }
                 *p += 4;
                 if (code < 0x80) velox_jbuf_ch(&b, (char)code);
                 else if (code < 0x800) {
@@ -213,9 +222,9 @@ static bool velox_j_skip_val(const char **p) {
             return false;
         }
     }
-    if (strncmp(*p, "true", 4) == 0) { *p += 4; return true; }
-    if (strncmp(*p, "false", 5) == 0) { *p += 5; return true; }
-    if (strncmp(*p, "null", 4) == 0) { *p += 4; return true; }
+    if (strncmp(*p, "true", 4) == 0 && !isalnum((unsigned char)(*p)[4]) && (*p)[4] != '_') { *p += 4; return true; }
+    if (strncmp(*p, "false", 5) == 0 && !isalnum((unsigned char)(*p)[5]) && (*p)[5] != '_') { *p += 5; return true; }
+    if (strncmp(*p, "null", 4) == 0 && !isalnum((unsigned char)(*p)[4]) && (*p)[4] != '_') { *p += 4; return true; }
     double dv = 0;
     return velox_j_parse_f64(p, &dv);
 }
@@ -351,6 +360,7 @@ static bool velox_spawn_exec(
     if (out_ret_json) *out_ret_json = NULL;
     if (out_err) *out_err = NULL;
 
+    signal(SIGPIPE, SIG_IGN);
     fflush(stdout);
     fflush(stderr);
 
@@ -538,7 +548,11 @@ static bool velox_foreign_compile_cached(
     chmod(workdir, 0700);
 
     char src_path[640], tmp_bin[640];
-    snprintf(src_path, sizeof(src_path), "%s/prog.%s", workdir, ext);
+    if (strcmp(lang, "java") == 0) {
+        snprintf(src_path, sizeof(src_path), "%s/VeloxForeign.java", workdir);
+    } else {
+        snprintf(src_path, sizeof(src_path), "%s/prog.%s", workdir, ext);
+    }
     snprintf(tmp_bin, sizeof(tmp_bin), "%s/prog.out", workdir);
     FILE *fp = fopen(src_path, "wb");
     if (!fp) {
@@ -563,12 +577,13 @@ static bool velox_foreign_compile_cached(
         char *argv[] = {(char *)"go", (char *)"build", (char *)"-o", tmp_bin, src_path, NULL};
         ok = velox_spawn_exec(argv, "", false, inherit_env, timeout_ms, NULL, NULL, &c_err);
     } else if (strcmp(lang, "java") == 0) {
-        snprintf(src_path, sizeof(src_path), "%s/VeloxForeign.java", workdir);
-        fp = fopen(src_path, "wb");
-        if (fp) { fwrite(source, 1, strlen(source), fp); fclose(fp); }
         char *argv[] = {(char *)"javac", src_path, NULL};
         ok = velox_spawn_exec(argv, "", false, inherit_env, timeout_ms, NULL, NULL, &c_err);
         if (ok) {
+            if (c_err) { free(c_err); c_err = NULL; }
+            if (rename(workdir, out_bin) == 0 || access(out_bin, X_OK) == 0) {
+                return true;
+            }
             snprintf(out_bin, out_bin_sz, "%s", workdir);
             return true;
         }
@@ -635,7 +650,7 @@ static const char *velox_py_stub =
     "        sys.stdout = _vx_cap_out\n"
     "        exec(compile(_vx_req['code'], '<velox>', 'exec'), _vx_ns, _vx_ns)\n"
     "        _vx_resp = 'OK:' + ''.join(_vx_ret_buf)\n"
-    "    except BaseException as _vx_e:\n"
+    "    except Exception as _vx_e:\n"
     "        _vx_resp = 'ERR:' + str(_vx_e).replace('\\n', ' ')\n"
     "    finally:\n"
     "        sys.stdin = _vx_saved_stdin\n"
@@ -650,7 +665,7 @@ static const char *velox_js_stub =
     "const _realWrite = _fs.writeSync.bind(_fs);\n"
     "let _curStdin = '{}';\n"
     "let _retBuf = [];\n"
-    "_fs.readFileSync = (fd, enc) => fd === 0 ? _curStdin : _realRead(fd, enc);\n"
+    "_fs.readFileSync = (fd, enc) => fd === 0 ? (enc ? _curStdin : Buffer.from(_curStdin)) : _realRead(fd, enc);\n"
     "_fs.writeSync = (fd, data, ...rest) => { if (fd === 999) { _retBuf.push(String(data)); return String(data).length; } return _realWrite(fd, data, ...rest); };\n"
     "process.env.VELOX_RET_FD = '999';\n"
     "const _origLog = console.log;\n"
@@ -748,6 +763,7 @@ static bool velox_json_append_str(char **buf, size_t *len, size_t *cap, const ch
 
 static bool velox_warm_worker_start_locked(velox_warm_worker *w, const char *stub_code) {
     if (w->pid > 0) return true;
+    signal(SIGPIPE, SIG_IGN);
     int in_p[2], out_p[2];
     if (pipe(in_p) != 0) return false;
     if (pipe(out_p) != 0) { close(in_p[0]); close(in_p[1]); return false; }

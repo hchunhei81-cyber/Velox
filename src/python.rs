@@ -20,13 +20,33 @@ pub fn generate_wrapper(libname: &str, fns: &[FfiFn]) -> String {
         ));
 
         let params: Vec<String> = (0..f.params.len()).map(|i| format!("a{}", i)).collect();
-        let call_args: Vec<String> = (0..f.params.len()).map(|i| format!("a{}", i)).collect();
-        out.push_str(&format!(
-            "def {n}({p}):\n    return _lib.{n}({a})\n\n",
-            n = f.name,
-            p = params.join(", "),
-            a = call_args.join(", ")
-        ));
+        let call_args: Vec<String> = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if *t == Ty::Str {
+                    format!("(a{i}.encode('utf-8') if isinstance(a{i}, str) else a{i})")
+                } else {
+                    format!("a{i}")
+                }
+            })
+            .collect();
+        if f.ret == Ty::Str {
+            out.push_str(&format!(
+                "def {n}({p}):\n    _r = _lib.{n}({a})\n    return _r.decode('utf-8') if isinstance(_r, bytes) else _r\n\n",
+                n = f.name,
+                p = params.join(", "),
+                a = call_args.join(", ")
+            ));
+        } else {
+            out.push_str(&format!(
+                "def {n}({p}):\n    return _lib.{n}({a})\n\n",
+                n = f.name,
+                p = params.join(", "),
+                a = call_args.join(", ")
+            ));
+        }
     }
     out
 }
@@ -52,7 +72,7 @@ fn argtype(t: &Ty) -> &'static str {
         | Ty::Any
         | Ty::HashMap
         | Ty::HashSet
-        | Ty::Task(_) => "None",
+        | Ty::Task(_) => "ctypes.c_void_p",
     }
 }
 fn restype(t: &Ty) -> &'static str {
