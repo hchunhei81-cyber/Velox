@@ -1061,7 +1061,9 @@ static const char *velox_py_call_str(const char *module_name,
                     self.out.push_str("static int velox_user_main(void) {\n");
                     self.out.push_str("  velox_init_statics();\n");
                 } else {
-                    self.out.push_str("int main() {\n");
+                    self.out.push_str("int main(int argc, char **argv) {\n");
+                    self.out
+                        .push_str("  vx_cli_argc_val = argc; vx_cli_argv_val = argv;\n");
                     self.out.push_str("  velox_init_statics();\n");
                 }
                 if !p.python_imports.is_empty() {
@@ -7513,7 +7515,24 @@ fn stdlib_builtin_ret_ty(name: &str) -> Option<Ty> {
         | "uuid_max"
         | "uuid_compact"
         | "uuid_upper"
-        | "uuid_lower" => Some(Ty::Str),
+        | "uuid_lower"
+        | "input"
+        | "input_line"
+        | "csv_row"
+        | "csv_field"
+        | "csv_cell"
+        | "csv_header"
+        | "csv_escape"
+        | "csv_join2"
+        | "csv_join3"
+        | "rand_hex"
+        | "toml_get_str"
+        | "toml_kv_line"
+        | "toml_section_header"
+        | "cli_arg"
+        | "cli_pos_arg"
+        | "cli_program"
+        | "cli_opt" => Some(Ty::Str),
         "str_starts_with"
         | "str_ends_with"
         | "str_contains"
@@ -7539,15 +7558,68 @@ fn stdlib_builtin_ret_ty(name: &str) -> Option<Ty> {
         | "regex_is_alpha"
         | "regex_is_alnum"
         | "uuid_is_valid"
-        | "uuid_is_nil" => Some(Ty::Bool),
-        "base64_encoded_len" | "base64_decoded_len" | "url_port" | "time_unix_sec"
-        | "time_unix_ns" | "time_mono_ms" | "time_mono_ns" | "time_days_in_month"
-        | "time_elapsed_ms" | "time_current_year" | "os_pid" | "os_ppid" | "os_uid" | "os_gid"
-        | "os_cpu_count" | "hash_djb2" | "hash_sdbm" | "hash_crc32" | "crypto_rand_u64"
-        | "regex_find_pos" | "regex_find_end" | "regex_count" | "uuid_version" | "uuid_variant" => {
-            Some(Ty::I64)
-        }
-        "time_sleep_ms" => Some(Ty::Void),
+        | "uuid_is_nil"
+        | "csv_is_valid"
+        | "log_is_enabled"
+        | "bit_get"
+        | "bit_is_pow2"
+        | "rand_bool"
+        | "rand_chance"
+        | "toml_get_bool"
+        | "toml_has_key"
+        | "toml_has_section"
+        | "toml_is_valid"
+        | "cli_has_flag"
+        | "cli_has_opt"
+        | "cli_is_flag" => Some(Ty::Bool),
+        "base64_encoded_len"
+        | "base64_decoded_len"
+        | "url_port"
+        | "time_unix_sec"
+        | "time_unix_ns"
+        | "time_mono_ms"
+        | "time_mono_ns"
+        | "time_days_in_month"
+        | "time_elapsed_ms"
+        | "time_current_year"
+        | "os_pid"
+        | "os_ppid"
+        | "os_uid"
+        | "os_gid"
+        | "os_cpu_count"
+        | "hash_djb2"
+        | "hash_sdbm"
+        | "hash_crc32"
+        | "crypto_rand_u64"
+        | "regex_find_pos"
+        | "regex_find_end"
+        | "regex_count"
+        | "uuid_version"
+        | "uuid_variant"
+        | "csv_row_count"
+        | "csv_col_count"
+        | "log_get_level"
+        | "bit_popcount"
+        | "bit_clz"
+        | "bit_ctz"
+        | "bit_rotl"
+        | "bit_rotr"
+        | "bit_set"
+        | "bit_clear"
+        | "bit_toggle"
+        | "rand_u64"
+        | "rand_sign"
+        | "rand_range"
+        | "rand_dice"
+        | "toml_get_int"
+        | "toml_count_keys"
+        | "toml_count_sections"
+        | "cli_argc"
+        | "cli_pos_count"
+        | "cli_opt_int" => Some(Ty::I64),
+        "rand_f64" | "rand_normal" => Some(Ty::F64),
+        "time_sleep_ms" | "log_info" | "log_warn" | "log_error" | "log_debug" | "log_trace"
+        | "log_fatal_msg" | "log_set_level" | "log_kv" | "rand_seed" => Some(Ty::Void),
         _ => None,
     }
 }

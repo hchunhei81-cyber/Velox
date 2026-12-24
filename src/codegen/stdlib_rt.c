@@ -563,3 +563,355 @@ static __attribute__((unused)) int64_t vx_uuid_variant(velox_str s) {
 static __attribute__((unused)) velox_str vx_uuid_compact(velox_str s) { return vx_str_replace(s, "-", ""); }
 static __attribute__((unused)) velox_str vx_uuid_upper(velox_str s) { return vx_str_upper(s); }
 static __attribute__((unused)) velox_str vx_uuid_lower(velox_str s) { return vx_str_lower(s); }
+
+/* === built-in input() / input_line() === */
+static __attribute__((unused)) velox_str vx_input_line(void) {
+    size_t cap = 128, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return "";
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF) {
+        if (ch == '\n') break;
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) { free(buf); return ""; }
+            buf = nb;
+        }
+        buf[len++] = (char)ch;
+    }
+    if (len > 0 && buf[len - 1] == '\r') len--;
+    buf[len] = '\0';
+    return buf;
+}
+static __attribute__((unused)) velox_str vx_input(velox_str prompt) {
+    if (prompt && *prompt) { fputs(prompt, stdout); fflush(stdout); }
+    return vx_input_line();
+}
+
+/* === std.csv === */
+static __attribute__((unused)) int64_t vx_csv_row_count(velox_str s) {
+    if (!s || !*s) return 0;
+    int64_t rows = 0; bool in_q = false, has_ch = false;
+    for (const char *p = s; *p; p++) {
+        if (*p == '"') { in_q = !in_q; has_ch = true; }
+        else if (*p == '\n' && !in_q) { if (has_ch) rows++; has_ch = false; }
+        else if (*p != '\r') { has_ch = true; }
+    }
+    if (has_ch) rows++;
+    return rows;
+}
+static __attribute__((unused)) int64_t vx_csv_col_count(velox_str row) {
+    if (!row || !*row) return 0;
+    int64_t cols = 1; bool in_q = false;
+    for (const char *p = row; *p; p++) {
+        if (*p == '"') in_q = !in_q;
+        else if (*p == ',' && !in_q) cols++;
+    }
+    return cols;
+}
+static __attribute__((unused)) velox_str vx_csv_row(velox_str s, int64_t idx) {
+    if (!s || idx < 0) return "";
+    int64_t cur = 0; bool in_q = false;
+    const char *start = s;
+    for (const char *p = s; ; p++) {
+        if (*p == '"') in_q = !in_q;
+        if ((*p == '\n' && !in_q) || *p == '\0') {
+            if (cur == idx) {
+                size_t n = (size_t)(p - start);
+                if (n > 0 && start[n - 1] == '\r') n--;
+                return vx_str_dup_n(start, n);
+            }
+            if (*p == '\0') break;
+            cur++;
+            start = p + 1;
+        }
+    }
+    return "";
+}
+static __attribute__((unused)) velox_str vx_csv_field(velox_str row, int64_t idx) {
+    if (!row || idx < 0) return "";
+    int64_t cur = 0; bool in_q = false;
+    const char *start = row;
+    for (const char *p = row; ; p++) {
+        if (*p == '"') in_q = !in_q;
+        if ((*p == ',' && !in_q) || *p == '\0') {
+            if (cur == idx) {
+                size_t n = (size_t)(p - start);
+                if (n >= 2 && start[0] == '"' && start[n - 1] == '"') { start++; n -= 2; }
+                return vx_str_dup_n(start, n);
+            }
+            if (*p == '\0') break;
+            cur++;
+            start = p + 1;
+        }
+    }
+    return "";
+}
+static __attribute__((unused)) velox_str vx_csv_cell(velox_str s, int64_t row, int64_t col) {
+    velox_str r = vx_csv_row(s, row);
+    return vx_csv_field(r, col);
+}
+static __attribute__((unused)) velox_str vx_csv_header(velox_str s) { return vx_csv_row(s, 0); }
+static __attribute__((unused)) velox_str vx_csv_escape(velox_str s) {
+    if (!s) return "";
+    bool need_q = strchr(s, ',') != NULL || strchr(s, '"') != NULL || strchr(s, '\n') != NULL || strchr(s, '\r') != NULL;
+    if (!need_q) return vx_str_dup_n(s, strlen(s));
+    size_t n = strlen(s), cap = n * 2 + 3, o = 0;
+    char *b = (char *)malloc(cap); if (!b) return "";
+    b[o++] = '"';
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '"') b[o++] = '"';
+        b[o++] = s[i];
+    }
+    b[o++] = '"'; b[o] = '\0';
+    return b;
+}
+static __attribute__((unused)) velox_str vx_csv_join2(velox_str a, velox_str b) {
+    velox_str ea = vx_csv_escape(a), eb = vx_csv_escape(b);
+    size_t la = strlen(ea), lb = strlen(eb);
+    char *r = (char *)malloc(la + lb + 2); if (!r) return "";
+    snprintf(r, la + lb + 2, "%s,%s", ea, eb);
+    return r;
+}
+static __attribute__((unused)) velox_str vx_csv_join3(velox_str a, velox_str b, velox_str c) {
+    velox_str ea = vx_csv_escape(a), eb = vx_csv_escape(b), ec = vx_csv_escape(c);
+    size_t n = strlen(ea) + strlen(eb) + strlen(ec) + 3;
+    char *r = (char *)malloc(n); if (!r) return "";
+    snprintf(r, n, "%s,%s,%s", ea, eb, ec);
+    return r;
+}
+static __attribute__((unused)) bool vx_csv_is_valid(velox_str s) {
+    if (!s) return false;
+    bool in_q = false;
+    for (const char *p = s; *p; p++) { if (*p == '"') in_q = !in_q; }
+    return !in_q;
+}
+
+/* === std.log === */
+static _Atomic int64_t vx_log_level = 1; /* 0=trace,1=debug,2=info,3=warn,4=error,5=fatal */
+static __attribute__((unused)) void vx_log_set_level(int64_t lvl) { atomic_store(&vx_log_level, lvl); }
+static __attribute__((unused)) int64_t vx_log_get_level(void) { return atomic_load(&vx_log_level); }
+static __attribute__((unused)) bool vx_log_is_enabled(int64_t lvl) { return lvl >= atomic_load(&vx_log_level); }
+static __attribute__((unused)) void vx_log_emit(const char *tag, int64_t lvl, velox_str msg) {
+    if (lvl < atomic_load(&vx_log_level)) return;
+    fprintf(stderr, "[%s] %s\n", tag, msg ? msg : "");
+}
+static __attribute__((unused)) void vx_log_trace(velox_str msg) { vx_log_emit("TRACE", 0, msg); }
+static __attribute__((unused)) void vx_log_debug(velox_str msg) { vx_log_emit("DEBUG", 1, msg); }
+static __attribute__((unused)) void vx_log_info(velox_str msg) { vx_log_emit("INFO", 2, msg); }
+static __attribute__((unused)) void vx_log_warn(velox_str msg) { vx_log_emit("WARN", 3, msg); }
+static __attribute__((unused)) void vx_log_error(velox_str msg) { vx_log_emit("ERROR", 4, msg); }
+static __attribute__((unused)) void vx_log_fatal_msg(velox_str msg) { vx_log_emit("FATAL", 5, msg); }
+static __attribute__((unused)) void vx_log_kv(velox_str key, velox_str val) {
+    if (2 < atomic_load(&vx_log_level)) return;
+    fprintf(stderr, "[INFO] %s=%s\n", key ? key : "", val ? val : "");
+}
+
+/* === std.bit === */
+static __attribute__((unused)) int64_t vx_bit_popcount(int64_t x) { return (int64_t)__builtin_popcountll((unsigned long long)x); }
+static __attribute__((unused)) int64_t vx_bit_clz(int64_t x) { return x == 0 ? 64 : (int64_t)__builtin_clzll((unsigned long long)x); }
+static __attribute__((unused)) int64_t vx_bit_ctz(int64_t x) { return x == 0 ? 64 : (int64_t)__builtin_ctzll((unsigned long long)x); }
+static __attribute__((unused)) int64_t vx_bit_rotl(int64_t x, int64_t n) { unsigned int s = (unsigned int)(n & 63); uint64_t u = (uint64_t)x; return (int64_t)((u << s) | (u >> ((64u - s) & 63u))); }
+static __attribute__((unused)) int64_t vx_bit_rotr(int64_t x, int64_t n) { unsigned int s = (unsigned int)(n & 63); uint64_t u = (uint64_t)x; return (int64_t)((u >> s) | (u << ((64u - s) & 63u))); }
+static __attribute__((unused)) bool vx_bit_get(int64_t x, int64_t i) { return i >= 0 && i < 64 && (((uint64_t)x >> (unsigned int)i) & 1ULL) != 0; }
+static __attribute__((unused)) int64_t vx_bit_set(int64_t x, int64_t i) { return (i >= 0 && i < 64) ? (int64_t)((uint64_t)x | (1ULL << (unsigned int)i)) : x; }
+static __attribute__((unused)) int64_t vx_bit_clear(int64_t x, int64_t i) { return (i >= 0 && i < 64) ? (int64_t)((uint64_t)x & ~(1ULL << (unsigned int)i)) : x; }
+static __attribute__((unused)) int64_t vx_bit_toggle(int64_t x, int64_t i) { return (i >= 0 && i < 64) ? (int64_t)((uint64_t)x ^ (1ULL << (unsigned int)i)) : x; }
+static __attribute__((unused)) bool vx_bit_is_pow2(int64_t x) { return x > 0 && ((uint64_t)x & ((uint64_t)x - 1ULL)) == 0; }
+
+/* === std.rand === */
+static _Atomic uint64_t vx_rng_state = 0x9E3779B97F4A7C15ULL;
+static __attribute__((unused)) void vx_rand_seed(int64_t s) { atomic_store(&vx_rng_state, (uint64_t)s ? (uint64_t)s : 0x9E3779B97F4A7C15ULL); }
+static __attribute__((unused)) uint64_t vx_rand_next_u64(void) {
+    uint64_t x = atomic_fetch_add(&vx_rng_state, 0x9E3779B97F4A7C15ULL);
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+static __attribute__((unused)) int64_t vx_rand_u64(void) { return (int64_t)vx_rand_next_u64(); }
+static __attribute__((unused)) int64_t vx_rand_range(int64_t lo, int64_t hi) {
+    if (hi <= lo) return lo;
+    uint64_t span = (uint64_t)(hi - lo);
+    return lo + (int64_t)(vx_rand_next_u64() % span);
+}
+static __attribute__((unused)) bool vx_rand_bool(void) { return (vx_rand_next_u64() & 1ULL) != 0; }
+static __attribute__((unused)) double vx_rand_f64(void) { return (double)(vx_rand_next_u64() >> 11) * (1.0 / 9007199254740992.0); }
+static __attribute__((unused)) double vx_rand_normal(void) {
+    double u1 = vx_rand_f64(); if (u1 < 1e-12) u1 = 1e-12;
+    double u2 = vx_rand_f64();
+    return sqrt(-2.0 * log(u1)) * cos(6.28318530717958647692 * u2);
+}
+static __attribute__((unused)) bool vx_rand_chance(double p) { return vx_rand_f64() < p; }
+static __attribute__((unused)) int64_t vx_rand_dice(int64_t sides) { return sides <= 1 ? 1 : vx_rand_range(1, sides + 1); }
+static __attribute__((unused)) int64_t vx_rand_sign(void) { return vx_rand_bool() ? 1 : -1; }
+static __attribute__((unused)) velox_str vx_rand_hex(int64_t n) {
+    if (n <= 0) return "";
+    if (n > 4096) n = 4096;
+    static const char hx[] = "0123456789abcdef";
+    char *b = (char *)malloc((size_t)n + 1); if (!b) return "";
+    for (int64_t i = 0; i < n; i++) b[i] = hx[vx_rand_next_u64() & 15ULL];
+    b[n] = '\0';
+    return b;
+}
+
+/* === std.toml === */
+static __attribute__((unused)) velox_str vx_toml_find_raw(velox_str src, velox_str key) {
+    if (!src || !key || !*key) return NULL;
+    size_t klen = strlen(key);
+    const char *p = src;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '#' && *p != '[' && strncmp(p, key, klen) == 0) {
+            const char *q = p + klen;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '=') {
+                q++;
+                while (*q == ' ' || *q == '\t') q++;
+                const char *end = q;
+                while (*end && *end != '\n' && *end != '\r' && *end != '#') end++;
+                while (end > q && (end[-1] == ' ' || end[-1] == '\t')) end--;
+                return vx_str_dup_n(q, (size_t)(end - q));
+            }
+        }
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+    }
+    return NULL;
+}
+static __attribute__((unused)) velox_str vx_toml_get_str(velox_str src, velox_str key) {
+    velox_str raw = vx_toml_find_raw(src, key);
+    if (!raw) return "";
+    size_t n = strlen(raw);
+    if (n >= 2 && (raw[0] == '"' || raw[0] == '\'') && raw[n - 1] == raw[0]) {
+        return vx_str_dup_n(raw + 1, n - 2);
+    }
+    return raw;
+}
+static __attribute__((unused)) int64_t vx_toml_get_int(velox_str src, velox_str key) {
+    velox_str raw = vx_toml_find_raw(src, key);
+    return raw ? strtoll(raw, NULL, 10) : 0;
+}
+static __attribute__((unused)) bool vx_toml_get_bool(velox_str src, velox_str key) {
+    velox_str raw = vx_toml_find_raw(src, key);
+    return raw && strcmp(raw, "true") == 0;
+}
+static __attribute__((unused)) bool vx_toml_has_key(velox_str src, velox_str key) { return vx_toml_find_raw(src, key) != NULL; }
+static __attribute__((unused)) bool vx_toml_has_section(velox_str src, velox_str sec) {
+    if (!src || !sec || !*sec) return false;
+    size_t slen = strlen(sec);
+    const char *p = src;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '[' && strncmp(p + 1, sec, slen) == 0 && p[1 + slen] == ']') return true;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+    }
+    return false;
+}
+static __attribute__((unused)) int64_t vx_toml_count_keys(velox_str src) {
+    if (!src) return 0;
+    int64_t cnt = 0; const char *p = src;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p && *p != '#' && *p != '[' && *p != '\n') {
+            const char *nl = strchr(p, '\n');
+            const char *eq = strchr(p, '=');
+            if (eq && (!nl || eq < nl)) cnt++;
+        }
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+    }
+    return cnt;
+}
+static __attribute__((unused)) int64_t vx_toml_count_sections(velox_str src) {
+    if (!src) return 0;
+    int64_t cnt = 0; const char *p = src;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '[') {
+            const char *nl = strchr(p, '\n');
+            const char *rb = strchr(p, ']');
+            if (rb && (!nl || rb < nl)) cnt++;
+        }
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') p++;
+    }
+    return cnt;
+}
+static __attribute__((unused)) bool vx_toml_is_valid(velox_str src) { return src != NULL && vx_toml_count_keys(src) >= 0; }
+static __attribute__((unused)) velox_str vx_toml_kv_line(velox_str key, velox_str val) {
+    if (!key) key = ""; if (!val) val = "";
+    size_t n = strlen(key) + strlen(val) + 6;
+    char *b = (char *)malloc(n); if (!b) return "";
+    snprintf(b, n, "%s = \"%s\"", key, val);
+    return b;
+}
+static __attribute__((unused)) velox_str vx_toml_section_header(velox_str sec) {
+    if (!sec) sec = "";
+    size_t n = strlen(sec) + 3;
+    char *b = (char *)malloc(n); if (!b) return "";
+    snprintf(b, n, "[%s]", sec);
+    return b;
+}
+
+/* === std.cli === */
+static int vx_cli_argc_val = 0;
+static char **vx_cli_argv_val = NULL;
+static __attribute__((unused)) int64_t vx_cli_argc(void) { return (int64_t)vx_cli_argc_val; }
+static __attribute__((unused)) velox_str vx_cli_arg(int64_t idx) {
+    if (idx < 0 || idx >= vx_cli_argc_val || !vx_cli_argv_val) return "";
+    return vx_cli_argv_val[idx] ? vx_cli_argv_val[idx] : "";
+}
+static __attribute__((unused)) velox_str vx_cli_program(void) { return vx_cli_arg(0); }
+static __attribute__((unused)) bool vx_cli_has_flag(velox_str flag) {
+    if (!flag || !vx_cli_argv_val) return false;
+    for (int i = 1; i < vx_cli_argc_val; i++) {
+        if (vx_cli_argv_val[i] && strcmp(vx_cli_argv_val[i], flag) == 0) return true;
+    }
+    return false;
+}
+static __attribute__((unused)) velox_str vx_cli_opt(velox_str name, velox_str def_val) {
+    if (!name || !vx_cli_argv_val) return def_val ? def_val : "";
+    size_t nlen = strlen(name);
+    for (int i = 1; i < vx_cli_argc_val; i++) {
+        const char *a = vx_cli_argv_val[i];
+        if (!a) continue;
+        if (strcmp(a, name) == 0 && i + 1 < vx_cli_argc_val) return vx_cli_argv_val[i + 1];
+        if (strncmp(a, name, nlen) == 0 && a[nlen] == '=') return a + nlen + 1;
+    }
+    return def_val ? def_val : "";
+}
+static __attribute__((unused)) int64_t vx_cli_opt_int(velox_str name, int64_t def_val) {
+    velox_str v = vx_cli_opt(name, "");
+    return (v && *v) ? strtoll(v, NULL, 10) : def_val;
+}
+static __attribute__((unused)) bool vx_cli_has_opt(velox_str name) {
+    if (!name || !vx_cli_argv_val) return false;
+    size_t nlen = strlen(name);
+    for (int i = 1; i < vx_cli_argc_val; i++) {
+        const char *a = vx_cli_argv_val[i];
+        if (!a) continue;
+        if (strcmp(a, name) == 0 || (strncmp(a, name, nlen) == 0 && a[nlen] == '=')) return true;
+    }
+    return false;
+}
+static __attribute__((unused)) bool vx_cli_is_flag(velox_str s) { return s && s[0] == '-' && s[1] != '\0'; }
+static __attribute__((unused)) int64_t vx_cli_pos_count(void) {
+    int64_t c = 0;
+    for (int i = 1; i < vx_cli_argc_val; i++) {
+        if (vx_cli_argv_val && vx_cli_argv_val[i] && !vx_cli_is_flag(vx_cli_argv_val[i])) c++;
+    }
+    return c;
+}
+static __attribute__((unused)) velox_str vx_cli_pos_arg(int64_t idx) {
+    if (idx < 0 || !vx_cli_argv_val) return "";
+    int64_t c = 0;
+    for (int i = 1; i < vx_cli_argc_val; i++) {
+        if (vx_cli_argv_val[i] && !vx_cli_is_flag(vx_cli_argv_val[i])) {
+            if (c == idx) return vx_cli_argv_val[i];
+            c++;
+        }
+    }
+    return "";
+}

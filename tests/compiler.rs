@@ -4538,3 +4538,118 @@ fn main() -> void {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "ALL_100_STDLIB_OK\n");
 }
+
+#[test]
+fn test_e0314_double_join_rejected() {
+    let out = Case::new(
+        r#"
+import std.async;
+fn main() -> void {
+    let t = spawn { return 42; };
+    let a = join t;
+    let b = join t;
+    println(a + b);
+}
+"#,
+    )
+    .compile();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("E0314"),
+        "expected E0314, got: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn test_v24_new_stdlib_modules() {
+    let out = Case::new(
+        r#"
+import std.csv;
+import std.log;
+import std.bit;
+import std.rand;
+import std.toml;
+import std.cli;
+
+fn main() -> void {
+    // std.csv
+    let csv = "name,score\nalice,95\nbob,88";
+    assert(csv_row_count(csv) == 3);
+    assert(csv_col_count(csv_header(csv)) == 2);
+    assert(str_eq(csv_cell(csv, 1, 0), "alice"));
+    assert(str_eq(csv_field(csv_row(csv, 2), 1), "88"));
+    assert(str_eq(csv_escape("a,b"), "\"a,b\""));
+    assert(str_eq(csv_join2("x", "y"), "x,y"));
+    assert(str_eq(csv_join3("a", "b", "c"), "a,b,c"));
+    assert(csv_is_valid(csv));
+
+    // std.log
+    log_set_level(5);
+    assert(log_get_level() == 5);
+    assert(!log_is_enabled(2));
+    assert(log_is_enabled(5));
+    log_debug("hidden");
+    log_info("hidden");
+    log_warn("hidden");
+    log_error("hidden");
+    log_trace("hidden");
+    log_kv("k", "v");
+
+    // std.bit
+    assert(bit_popcount(7) == 3);
+    assert(bit_clz(0) == 64);
+    assert(bit_ctz(8) == 3);
+    assert(bit_rotl(1, 3) == 8);
+    assert(bit_rotr(8, 3) == 1);
+    assert(bit_get(8, 3));
+    assert(bit_set(0, 2) == 4);
+    assert(bit_clear(7, 1) == 5);
+    assert(bit_toggle(5, 1) == 7);
+    assert(bit_is_pow2(16));
+
+    // std.rand
+    rand_seed(42);
+    let r = rand_range(10, 20);
+    assert(r >= 10 && r < 20);
+    let d = rand_dice(6);
+    assert(d >= 1 && d <= 6);
+    let sgn = rand_sign();
+    assert(sgn == 1 || sgn == -1);
+    assert(str_len(rand_hex(16)) == 16);
+    assert(rand_f64() >= 0.0 && rand_f64() < 1.0);
+    assert(rand_chance(1.0));
+    assert(!rand_chance(0.0));
+
+    // std.toml
+    let cfg = "[package]\nname = \"velox\"\nport = 8080\nenabled = true\n";
+    assert(toml_has_section(cfg, "package"));
+    assert(toml_has_key(cfg, "name"));
+    assert(str_eq(toml_get_str(cfg, "name"), "velox"));
+    assert(toml_get_int(cfg, "port") == 8080);
+    assert(toml_get_bool(cfg, "enabled"));
+    assert(toml_count_sections(cfg) == 1);
+    assert(toml_count_keys(cfg) == 3);
+    assert(toml_is_valid(cfg));
+    assert(str_eq(toml_kv_line("k", "v"), "k = \"v\""));
+    assert(str_eq(toml_section_header("deps"), "[deps]"));
+
+    // std.cli
+    assert(cli_argc() >= 1);
+    assert(str_len(cli_program()) > 0);
+    assert(!cli_has_flag("--nope"));
+    assert(str_eq(cli_opt("--missing", "def"), "def"));
+    assert(cli_opt_int("--num", 7) == 7);
+    assert(!cli_has_opt("--missing"));
+    assert(cli_is_flag("--flag"));
+    assert(!cli_is_flag("pos"));
+    assert(cli_pos_count() >= 0);
+
+    println("V24_STDLIB_OK");
+}
+"#,
+    )
+    .compile_and_run();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "V24_STDLIB_OK\n");
+}

@@ -304,6 +304,7 @@ pub struct Checker {
     tx_depth: Cell<usize>,
     current_mod: RefCell<String>,
     spawn_ret_stack: RefCell<Vec<Option<Ty>>>,
+    moved_tasks: RefCell<HashSet<String>>,
 }
 
 fn strip_located(mut expr: &Expr) -> &Expr {
@@ -435,6 +436,7 @@ impl Checker {
             tx_depth: Cell::new(0),
             current_mod: RefCell::new(String::new()),
             spawn_ret_stack: RefCell::new(Vec::new()),
+            moved_tasks: RefCell::new(HashSet::new()),
         }
     }
 
@@ -617,6 +619,7 @@ impl Checker {
         self.tx_depth.set(0);
         *self.current_mod.borrow_mut() = String::new();
         self.spawn_ret_stack.borrow_mut().clear();
+        self.moved_tasks.borrow_mut().clear();
 
         for module in &p.python_imports {
             self.python_imports.insert(module.clone());
@@ -2370,6 +2373,7 @@ impl Checker {
                         n, v.ty, t
                     ));
                 }
+                self.moved_tasks.borrow_mut().remove(n);
                 Ok(false)
             }
             Stmt::DerefAssign(target, value) => {
@@ -4254,7 +4258,18 @@ impl Checker {
                 self.require_std("async", "join")?;
                 let t = self.check_expr_expected(inner, env, origin, None, fn_ret)?;
                 match t {
-                    Ty::Task(res) => Ok(*res),
+                    Ty::Task(res) => {
+                        if let Expr::Var(vname) = strip_located(inner) {
+                            if !self.moved_tasks.borrow_mut().insert(vname.clone()) {
+                                self.mark_error_span(expr_span(inner));
+                                return Err(format!(
+                                    "E0314: use of moved `Task` value `{}` (already joined)",
+                                    vname
+                                ));
+                            }
+                        }
+                        Ok(*res)
+                    }
                     other => {
                         self.mark_error_span(expr_span(inner));
                         Err(format!(
@@ -6203,13 +6218,15 @@ fn collect_arg_borrows<'a>(
 }
 
 fn lookup_stdlib_builtin(name: &str) -> Option<(&'static str, &'static [Ty], Ty)> {
-    use Ty::{Bool, Str, Void, I64};
+    use Ty::{Bool, Str, Void, F64, I64};
     const S1: &[Ty] = &[Str];
     const S2: &[Ty] = &[Str, Str];
     const S3: &[Ty] = &[Str, Str, Str];
     const SI: &[Ty] = &[Str, I64];
+    const SII: &[Ty] = &[Str, I64, I64];
     const I1: &[Ty] = &[I64];
     const I2: &[Ty] = &[I64, I64];
+    const F1: &[Ty] = &[F64];
     const E0: &[Ty] = &[];
     let row: (&'static str, &'static [Ty], Ty) = match name {
         // std.str (9 new + str_trim)
@@ -6269,6 +6286,53 @@ fn lookup_stdlib_builtin(name: &str) -> Option<(&'static str, &'static [Ty], Ty)
         "uuid_is_valid" | "uuid_is_nil" => ("uuid", S1, Bool),
         "uuid_version" | "uuid_variant" => ("uuid", S1, I64),
         "uuid_compact" | "uuid_upper" | "uuid_lower" => ("uuid", S1, Str),
+        // std.csv (10 functions)
+        "csv_row_count" | "csv_col_count" => ("csv", S1, I64),
+        "csv_row" | "csv_field" => ("csv", SI, Str),
+        "csv_cell" => ("csv", SII, Str),
+        "csv_header" | "csv_escape" => ("csv", S1, Str),
+        "csv_join2" => ("csv", S2, Str),
+        "csv_join3" => ("csv", S3, Str),
+        "csv_is_valid" => ("csv", S1, Bool),
+        // std.log (10 functions)
+        "log_info" | "log_warn" | "log_error" | "log_debug" | "log_trace" | "log_fatal_msg" => {
+            ("log", S1, Void)
+        }
+        "log_set_level" => ("log", I1, Void),
+        "log_get_level" => ("log", E0, I64),
+        "log_is_enabled" => ("log", I1, Bool),
+        "log_kv" => ("log", S2, Void),
+        // std.bit (10 functions)
+        "bit_popcount" | "bit_clz" | "bit_ctz" => ("bit", I1, I64),
+        "bit_rotl" | "bit_rotr" | "bit_set" | "bit_clear" | "bit_toggle" => ("bit", I2, I64),
+        "bit_get" => ("bit", I2, Bool),
+        "bit_is_pow2" => ("bit", I1, Bool),
+        // std.rand (10 functions)
+        "rand_seed" => ("rand", I1, Void),
+        "rand_u64" | "rand_sign" => ("rand", E0, I64),
+        "rand_range" => ("rand", I2, I64),
+        "rand_bool" => ("rand", E0, Bool),
+        "rand_f64" | "rand_normal" => ("rand", E0, F64),
+        "rand_chance" => ("rand", F1, Bool),
+        "rand_dice" => ("rand", I1, I64),
+        "rand_hex" => ("rand", I1, Str),
+        // std.toml (10 functions)
+        "toml_get_str" | "toml_kv_line" => ("toml", S2, Str),
+        "toml_get_int" => ("toml", S2, I64),
+        "toml_get_bool" | "toml_has_key" | "toml_has_section" => ("toml", S2, Bool),
+        "toml_count_keys" | "toml_count_sections" => ("toml", S1, I64),
+        "toml_is_valid" => ("toml", S1, Bool),
+        "toml_section_header" => ("toml", S1, Str),
+        // std.cli (10 functions)
+        "cli_argc" | "cli_pos_count" => ("cli", E0, I64),
+        "cli_arg" | "cli_pos_arg" => ("cli", I1, Str),
+        "cli_program" => ("cli", E0, Str),
+        "cli_has_flag" | "cli_has_opt" | "cli_is_flag" => ("cli", S1, Bool),
+        "cli_opt" => ("cli", S2, Str),
+        "cli_opt_int" => ("cli", SI, I64),
+        // built-in input (io)
+        "input" => ("io", S1, Str),
+        "input_line" => ("io", E0, Str),
         _ => return None,
     };
     Some(row)

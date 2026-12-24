@@ -434,6 +434,7 @@ fn explain(code: &str) {
         "E0311" => Some(include_str!("../docs/errors/E0311.md")),
         "E0312" => Some(include_str!("../docs/errors/E0312.md")),
         "E0313" => Some(include_str!("../docs/errors/E0313.md")),
+        "E0314" => Some(include_str!("../docs/errors/E0314.md")),
         "E0400" => Some(include_str!("../docs/errors/E0400.md")),
         "E0401" => Some(include_str!("../docs/errors/E0401.md")),
         "E0402" => Some(include_str!("../docs/errors/E0402.md")),

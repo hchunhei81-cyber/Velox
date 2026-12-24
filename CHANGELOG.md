@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.4.0] - 2026-12-24
+
+### 6 New Standard Library Modules (60 Functions) + `input()`
+- Added 6 new `E0504`-gated standard library modules (10 real functions each) in `src/codegen/stdlib_rt.c`, `src/types.rs`, and `src/codegen/c.rs`:
+  - `std.csv`, `std.log`, `std.bit`, `std.rand`, `std.toml`, `std.cli` (with automatic `argc`/`argv` capture in `main`)
+- Added `input(prompt: str) -> str` and `input_line() -> str` under `std.io`.
+
+### Ownership / Linear `Task<T>` Move Checking (`E0314`)
+- Added `E0314` compile-time checking in `src/types.rs` to reject double-`join` on a moved `Task<T>` handle.
+- Added `docs/errors/E0314.md` and wired `E0314` into `veloxc --explain E0314`.
+- Added end-to-end tests `test_e0314_double_join_rejected` and `test_v24_new_stdlib_modules`.
+
 ## [2.3.0] - 2026-12-24
 
 ### Native & Self-Hosted Compiler Backends

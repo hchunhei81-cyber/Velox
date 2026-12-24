@@ -519,6 +519,12 @@ impl Parser {
                             "os",
                             "collections",
                             "bench",
+                            "csv",
+                            "log",
+                            "bit",
+                            "rand",
+                            "toml",
+                            "cli",
                         ];
                         if !VALID_STD.contains(&module.as_str()) {
                             self.error_span = self.last_span;
