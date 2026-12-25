@@ -20,6 +20,12 @@ import std.base64;
 import std.os;
 import std.collections;
 import std.bench;
+import std.csv;
+import std.log;
+import std.bit;
+import std.rand;
+import std.toml;
+import std.cli;
 
 type SampleId = i64;
 type LegacyNoValue = void;
@@ -900,6 +906,44 @@ fn main() {
             println("std.os os_name:");
             println(os_name());
             let _dbg_val = dbg(21 * 2);
+        }
+    }
+
+    // Velox 2.4 standard library showcase: std.csv, std.log, std.bit, std.rand, std.toml, std.cli, input()
+    measure "v24-stdlib-showcase" {
+        let csv_doc = "name,score\nalice,95\nbob,88";
+        println("std.csv rows / cell(1,0) / join2:");
+        println(csv_row_count(csv_doc));
+        println(csv_cell(csv_doc, 1, 0));
+        println(csv_join2("velox", "2.4"));
+
+        log_set_level(2);
+        log_info("v2.4 std.log active");
+        log_kv("version", "2.4.0");
+
+        println("std.bit popcount(7) / rotl(1,3) / is_pow2(16):");
+        println(bit_popcount(7));
+        println(bit_rotl(1, 3));
+        println(bit_is_pow2(16));
+
+        rand_seed(2026);
+        println("std.rand range(1,100) / dice(6) / hex(8):");
+        println(rand_range(1, 100));
+        println(rand_dice(6));
+        println(rand_hex(8));
+
+        let toml_doc = "[package]\nname = \"velox\"\nport = 8080\nenabled = true\n";
+        println("std.toml name / port / enabled:");
+        println(toml_get_str(toml_doc, "name"));
+        println(toml_get_int(toml_doc, "port"));
+        println(toml_get_bool(toml_doc, "enabled"));
+
+        println("std.cli argc / program:");
+        println(cli_argc());
+        println(cli_program());
+        if cli_has_flag("--prompt") {
+            let user_name = input("Enter your name: ");
+            println(user_name);
         }
     }
 

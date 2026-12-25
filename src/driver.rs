@@ -217,6 +217,7 @@ pub fn compile_with_options(src_path: &str, out: &str, opts: CompileOptions) -> 
         }
     }
     cmd.arg("-lpthread");
+    cmd.arg("-lm");
     cmd.args(["-o", out, &cfile]);
     let status = cmd
         .status()
@@ -342,6 +343,7 @@ pub fn compile_tests(src_path: &str, out: &str) -> Result<(), String> {
         }
     }
     cmd.arg("-lpthread");
+    cmd.arg("-lm");
     cmd.args(["-o", out, &cfile]);
     let status = cmd
         .status()
@@ -651,6 +653,7 @@ pub fn compile_py(src_path: &str, out_dir: &str) -> Result<(), String> {
         }
     }
     cmd.arg("-lpthread")
+        .arg("-lm")
         .arg("-o")
         .arg(&libpath)
         .arg(&cfile_path);
